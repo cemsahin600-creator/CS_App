@@ -1,0 +1,17 @@
+{
+  "name": "CS.",
+  "short_name": "CS.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#181c24",
+  "icons": [
+    {
+      "src": "./cs-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
