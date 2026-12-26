@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CS. · 18:30 Kartı</title>
+  <link rel="icon" type="image/svg+xml" href="./cs-logo.svg" />
+  <style>
+    body { margin: 0; padding: 20px; font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #eef1f6; }
+    .cs-card { max-width: 560px; padding: 16px; border-radius: 12px; background: #181c24; border: 1px solid #2b3240; display: grid; gap: 12px; }
+    .cs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cs-brand { display: flex; align-items: center; gap: 10px; }
+    .cs-logo { width: 28px; height: 28px; display: block; }
+    .cs-controls { display: flex; align-items: center; gap: 8px; }
+    .cs-select { padding: 5px 10px; border-radius: 8px; border: 1px solid #3d475c; background: #222834; color: #eef1f6; font-size: 13px; }
+    .cs-badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #3a2d13; color: #ffd37a; }
+    .cs-line { margin: 0; line-height: 1.5; }
+    .cs-btn { justify-self: start; padding: 8px 14px; border-radius: 8px; border: 1px solid #3d475c; background: #222834; color: #eef1f6; cursor: pointer; }
+    .cs-btn:disabled { opacity: 0.55; cursor: wait; }
+  </style>
+</head>
+<body>
+  <section class="cs-card" aria-label="CS. 18:30 Özeti">
+    <div class="cs-head">
+      <div class="cs-brand">
+        <img src="./cs-logo.svg" alt="CS." class="cs-logo" />
+        <strong>CS. · 18:30 Özeti</strong>
+      </div>
+      <div class="cs-controls">
+        <select id="cs-rule-select" class="cs-select" aria-label="Kural seç">
+          <option value="R-001">R-001</option>
+          <option value="R-002">R-002</option>
+        </select>
+        <span id="cs-rule-badge" class="cs-badge" hidden></span>
+      </div>
+    </div>
+    <p id="cs-1830-line" class="cs-line">Yükleniyor…</p>
+    <button id="cs-undo-btn" class="cs-btn" type="button" data-rule-id="R-001">Geri Al</button>
+  </section>
+
+  <script type="module">
+    import { initCs1830Card } from './cs-1830-card.js';
+    const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbz1gnglfy_TR8nUfdkFJblJWmoYqS2DSkSlbtEtHCiHVaAM6GzDdjKyFsAUyxfoR7jXRQ/exec';
+    const selectEl = document.getElementById('cs-rule-select');
+    const cardEl = document.getElementById('cs-1830-line');
+    const undoBtnEl = document.getElementById('cs-undo-btn');
+    const badgeEl = document.getElementById('cs-rule-badge');
+
+    let csCard = initCs1830Card({ webAppUrl: WEB_APP_URL, cardEl, undoBtnEl, badgeEl, ruleId: selectEl.value });
+    selectEl.addEventListener('change', () => {
+      csCard.destroy();
+      cardEl.textContent = 'Yükleniyor…';
+      undoBtnEl.dataset.ruleId = selectEl.value;
+      csCard = initCs1830Card({ webAppUrl: WEB_APP_URL, cardEl, undoBtnEl, badgeEl, ruleId: selectEl.value });
+    });
+    window.addEventListener('pagehide', () => csCard.destroy(), { once: true });
+  </script>
+</body>
+</html>
