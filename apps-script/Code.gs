@@ -2,6 +2,7 @@ const APP_TIMEZONE = 'Europe/Istanbul';
 const LOCK_WAIT_MS = 10000;
 const SHEET_RULES = 'Kural_Defteri';
 const SHEET_SUMMARY = '18:30_Ozet';
+const ALLOWED_MODES = ['auto', 'snoozed', 'paused'];
 
 const RULES_HEADERS = [
   'rule_id',
@@ -177,6 +178,32 @@ function parseVerifyProgress_(verifyText, fallbackCurrent = 0) {
   return { current, total };
 }
 
+function listAllRules_(rulesSheet) {
+  const lastRow = rulesSheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const range = rulesSheet.getRange(2, 1, lastRow - 1, RULES_HEADERS.length);
+  const values = range.getValues();
+  const displayValues = range.getDisplayValues();
+  const rules = [];
+
+  for (let i = 0; i < values.length; i += 1) {
+    const row = values[i];
+    const rowDisplay = displayValues[i];
+    const ruleId = String(row[0] == null ? '' : row[0]).trim();
+    if (!ruleId) continue;
+
+    rules.push({
+      rule_id: ruleId,
+      title: String(row[1] == null ? '' : row[1]).trim(),
+      mode: String(row[2] == null ? 'auto' : row[2]).trim().toLowerCase() || 'auto',
+      verify: normalizeVerifyText_(row[3], rowDisplay[3]) || '2/2',
+      undo_count: Number(row[4]) || 0
+    });
+  }
+  return rules;
+}
+
 function findRuleRow_(rulesSheet, ruleId) {
   const targetId = String(ruleId || '').trim();
   if (!targetId) return null;
@@ -251,6 +278,45 @@ function appendSummaryRow_(summarySheet, dayDate, ruleId, summaryLine, note) {
   return nextRow;
 }
 
+function evaluateDailyRuleTransition_(rule, dayDate) {
+  const prevMode = String(rule.mode || 'auto').trim().toLowerCase() || 'auto';
+  const prevVerify = String(rule.verify || '').trim();
+  const ruleId = rule.rule_id;
+
+  if (prevMode === 'paused') {
+    const nextVerify = prevVerify || '0/2';
+    return {
+      nextMode: 'paused',
+      nextVerify,
+      summaryLine: `${dayDate} · ${ruleId} duraklatıldı (${nextVerify}).`
+    };
+  }
+
+  if (prevMode === 'snoozed') {
+    const progress = parseVerifyProgress_(prevVerify, 0);
+    const nextCurrent = Math.min(progress.total, progress.current + 1);
+    const nextVerify = `${nextCurrent}/${progress.total}`;
+    if (nextCurrent >= progress.total) {
+      return {
+        nextMode: 'auto',
+        nextVerify,
+        summaryLine: `${dayDate} · ${ruleId} doğrulandı (${nextVerify}), otomatik moda döndü.`
+      };
+    }
+    return {
+      nextMode: 'snoozed',
+      nextVerify,
+      summaryLine: `${dayDate} · ${ruleId} soğumada doğrulama sürüyor (${nextVerify}).`
+    };
+  }
+
+  return {
+    nextMode: 'auto',
+    nextVerify: '2/2',
+    summaryLine: `${dayDate} · ${ruleId} otomatik çalışıyor (2/2).`
+  };
+}
+
 function doGet(e) {
   try {
     const ruleId = String((e && e.parameter && e.parameter.rule_id) || 'R-001').trim() || 'R-001';
@@ -275,7 +341,8 @@ function doGet(e) {
     return jsonResponse_({
       ok: true,
       rule_id: ruleId,
-      summary
+      summary,
+      rules: listAllRules_(rulesSheet)
     });
   } catch (err) {
     return jsonResponse_({
@@ -283,6 +350,183 @@ function doGet(e) {
       error: err && err.message ? err.message : String(err)
     });
   }
+}
+
+function handleUpsertRule_(payload, sourceTs) {
+  const ruleId = String(payload.rule_id || '').trim();
+  if (!ruleId) {
+    return jsonResponse_({ ok: false, error: 'rule_id_required' });
+  }
+
+  const mode = String(payload.mode || 'auto').trim().toLowerCase() || 'auto';
+  if (ALLOWED_MODES.indexOf(mode) === -1) {
+    return jsonResponse_({ ok: false, error: 'invalid_mode', mode });
+  }
+
+  const rawTitle = String(payload.title || '').trim();
+  const verify = String(payload.verify || '').trim() || (mode === 'snoozed' ? '0/2' : '2/2');
+  const note = String(payload.note || ('upsert:' + sourceTs)).trim();
+
+  return withScriptLock_(() => {
+    const { rulesSheet } = ensureSheets_();
+    const existing = findRuleRow_(rulesSheet, ruleId);
+    let rowIndex;
+    let operation;
+    let finalTitle;
+
+    if (existing) {
+      operation = 'updated';
+      rowIndex = existing.rowIndex;
+      finalTitle = rawTitle || existing.title || ruleId;
+      writeRuleRow_(rulesSheet, rowIndex, [
+        ruleId,
+        finalTitle,
+        mode,
+        verify,
+        existing.undo_count,
+        existing.last_run_at,
+        existing.last_undo_at,
+        note
+      ]);
+    } else {
+      operation = 'inserted';
+      rowIndex = rulesSheet.getLastRow() + 1;
+      finalTitle = rawTitle || ruleId;
+      writeRuleRow_(rulesSheet, rowIndex, [
+        ruleId,
+        finalTitle,
+        mode,
+        verify,
+        0,
+        '',
+        '',
+        note
+      ]);
+    }
+
+    SpreadsheetApp.flush();
+    return jsonResponse_({
+      ok: true,
+      action: 'upsert_rule',
+      operation,
+      rule_id: ruleId,
+      row_index: rowIndex,
+      rule: {
+        rule_id: ruleId,
+        title: finalTitle,
+        mode,
+        verify
+      },
+      rules: listAllRules_(rulesSheet)
+    });
+  });
+}
+
+function handleRunSummary_(ruleId, sourceTs) {
+  const targetRuleId = String(ruleId || 'R-001').trim() || 'R-001';
+  const dayDate = todayIsoDate_();
+  const runTs = String(sourceTs || nowIsoTs_()).trim() || nowIsoTs_();
+  const manualNote = `manual_1830:${runTs}`;
+
+  return withScriptLock_(() => {
+    const { rulesSheet, summarySheet } = ensureSheets_();
+    const rule = findRuleRow_(rulesSheet, targetRuleId);
+    if (!rule) {
+      return jsonResponse_({ ok: false, error: 'rule_not_found', rule_id: targetRuleId });
+    }
+
+    const { nextMode, nextVerify, summaryLine } = evaluateDailyRuleTransition_(rule, dayDate);
+    writeRuleRow_(rulesSheet, rule.rowIndex, [
+      rule.rule_id,
+      rule.title,
+      nextMode,
+      nextVerify,
+      rule.undo_count,
+      runTs,
+      rule.last_undo_at,
+      rule.note
+    ]);
+
+    const rowIndex = appendSummaryRow_(summarySheet, dayDate, rule.rule_id, summaryLine, manualNote);
+    SpreadsheetApp.flush();
+
+    return jsonResponse_({
+      ok: true,
+      action: 'run_summary',
+      rule_id: rule.rule_id,
+      row_index: rowIndex,
+      summary: {
+        rule_id: rule.rule_id,
+        day_date: dayDate,
+        summary_line: summaryLine,
+        note: manualNote,
+        mode: nextMode,
+        verify: nextVerify
+      }
+    });
+  });
+}
+
+function handleResetRuleTest_(ruleId) {
+  const targetRuleId = String(ruleId || 'R-001').trim() || 'R-001';
+
+  return withScriptLock_(() => {
+    const { rulesSheet, summarySheet } = ensureSheets_();
+    const rule = findRuleRow_(rulesSheet, targetRuleId);
+    if (!rule) {
+      return jsonResponse_({ ok: false, error: 'rule_not_found', rule_id: targetRuleId });
+    }
+
+    let deletedRows = 0;
+    const lastRow = summarySheet.getLastRow();
+    if (lastRow > 1) {
+      const values = summarySheet
+        .getRange(2, 1, lastRow - 1, SUMMARY_HEADERS.length)
+        .getValues();
+      for (let i = values.length - 1; i >= 0; i -= 1) {
+        const rowRuleId = String(values[i][1] == null ? '' : values[i][1]).trim();
+        const rowNote = String(values[i][3] == null ? '' : values[i][3]).trim();
+        if (
+          rowRuleId === rule.rule_id &&
+          (rowNote.indexOf('undo_test:') === 0 || rowNote.indexOf('undo:') === 0)
+        ) {
+          summarySheet.deleteRow(i + 2);
+          deletedRows += 1;
+        }
+      }
+    }
+
+    writeRuleRow_(rulesSheet, rule.rowIndex, [
+      rule.rule_id,
+      rule.title,
+      rule.mode,
+      rule.verify,
+      0,
+      rule.last_run_at,
+      '',
+      rule.note
+    ]);
+    SpreadsheetApp.flush();
+
+    const reactivated = reactivateRule_(rule.rule_id);
+    const latestSummary = findLatestSummaryRow_(summarySheet, rule.rule_id);
+
+    return jsonResponse_({
+      ok: true,
+      action: 'reset_rule_test',
+      rule_id: rule.rule_id,
+      deleted_rows: deletedRows,
+      reactivated,
+      summary: {
+        rule_id: rule.rule_id,
+        day_date: latestSummary ? latestSummary.day_date : '',
+        summary_line: latestSummary ? latestSummary.summary_line : '',
+        note: latestSummary ? latestSummary.note : '',
+        mode: 'auto',
+        verify: '2/2'
+      }
+    });
+  });
 }
 
 function doPost(e) {
@@ -306,12 +550,22 @@ function doPost(e) {
     }
 
     const action = String(payload.action || '').trim().toLowerCase();
+    const sourceTs = String(payload.source_ts || nowIsoTs_()).trim() || nowIsoTs_();
+
+    if (action === 'upsert_rule') {
+      return handleUpsertRule_(payload, sourceTs);
+    }
+    if (action === 'run_summary') {
+      return handleRunSummary_(payload.rule_id, sourceTs);
+    }
+    if (action === 'reset_rule_test') {
+      return handleResetRuleTest_(payload.rule_id);
+    }
     if (action !== 'undo') {
       return jsonResponse_({ ok: false, error: 'unsupported_action', action });
     }
 
     const ruleId = String(payload.rule_id || 'R-001').trim() || 'R-001';
-    const sourceTs = String(payload.source_ts || nowIsoTs_()).trim() || nowIsoTs_();
     const effectiveNote = String(payload.note || ('undo:' + sourceTs)).trim();
     const dayDate = todayIsoDate_();
 
@@ -384,53 +638,32 @@ function runDaily1830Summary_() {
       const ruleId = String(row[0] == null ? '' : row[0]).trim();
       if (!ruleId) continue;
 
-      const title = String(row[1] == null ? '' : row[1]).trim();
-      const prevMode = String(row[2] == null ? 'auto' : row[2]).trim().toLowerCase() || 'auto';
-      const prevVerify = normalizeVerifyText_(row[3], rowDisplay[3]);
-      const undoCount = Number(row[4]) || 0;
-      const lastUndoAt = String(rowDisplay[6] || row[6] || '').trim();
-      const prevNote = String(row[7] == null ? '' : row[7]).trim();
+      const rule = {
+        rule_id: ruleId,
+        title: String(row[1] == null ? '' : row[1]).trim(),
+        mode: String(row[2] == null ? 'auto' : row[2]).trim().toLowerCase() || 'auto',
+        verify: normalizeVerifyText_(row[3], rowDisplay[3]),
+        undo_count: Number(row[4]) || 0,
+        last_undo_at: String(rowDisplay[6] || row[6] || '').trim(),
+        note: String(row[7] == null ? '' : row[7]).trim()
+      };
 
-      let nextMode = prevMode;
-      let nextVerify = prevVerify;
-      let summaryLine = '';
-
-      if (prevMode === 'paused') {
-        nextMode = 'paused';
-        nextVerify = prevVerify || '0/2';
-        summaryLine = `${dayDate} · ${ruleId} duraklatıldı (${nextVerify}).`;
-      } else if (prevMode === 'snoozed') {
-        const progress = parseVerifyProgress_(prevVerify, 0);
-        const nextCurrent = Math.min(progress.total, progress.current + 1);
-        nextVerify = `${nextCurrent}/${progress.total}`;
-        if (nextCurrent >= progress.total) {
-          nextMode = 'auto';
-          summaryLine = `${dayDate} · ${ruleId} doğrulandı (${nextVerify}), otomatik moda döndü.`;
-        } else {
-          nextMode = 'snoozed';
-          summaryLine = `${dayDate} · ${ruleId} soğumada doğrulama sürüyor (${nextVerify}).`;
-        }
-      } else {
-        nextMode = 'auto';
-        nextVerify = '2/2';
-        summaryLine = `${dayDate} · ${ruleId} otomatik çalışıyor (${nextVerify}).`;
-      }
-
+      const { nextMode, nextVerify, summaryLine } = evaluateDailyRuleTransition_(rule, dayDate);
       const rowIndex = i + 2;
       writeRuleRow_(rulesSheet, rowIndex, [
-        ruleId,
-        title,
+        rule.rule_id,
+        rule.title,
         nextMode,
         nextVerify,
-        undoCount,
+        rule.undo_count,
         runTs,
-        lastUndoAt,
-        prevNote
+        rule.last_undo_at,
+        rule.note
       ]);
 
-      const summaryRowIndex = appendSummaryRow_(summarySheet, dayDate, ruleId, summaryLine, dailyNote);
+      const summaryRowIndex = appendSummaryRow_(summarySheet, dayDate, rule.rule_id, summaryLine, dailyNote);
       items.push({
-        rule_id: ruleId,
+        rule_id: rule.rule_id,
         mode: nextMode,
         verify: nextVerify,
         day_date: dayDate,
