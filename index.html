@@ -50,6 +50,22 @@
     .cs-subdetails { border-radius: 8px; background: #141820; border: 1px solid #262c38; }
     .cs-subdetails > summary { padding: 9px 12px; font-size: 12.5px; font-weight: 600; color: #c7d0df; cursor: pointer; }
     .cs-subdetails .cs-form { padding: 0 12px 12px; border-top: 1px solid #262c38; }
+    .cs-cmd-card { padding: 12px 14px; border-radius: 12px; background: #181c24; border: 1px solid #2b3240; display: grid; gap: 8px; }
+    .cs-cmd-form { display: flex; gap: 8px; align-items: center; }
+    .cs-cmd-form .cs-input { flex: 1 1 auto; min-width: 0; padding: 8px 10px; }
+    .cs-cmd-hint { margin: 0; font-size: 11.5px; color: #7f91ab; }
+    .cs-preview-box { padding: 10px 12px; border-radius: 8px; background: #122130; border: 1px solid #1f4f73; display: grid; gap: 8px; }
+    .cs-preview-box[hidden] { display: none; }
+    .cs-preview-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: #d5efff; word-break: break-word; }
+    .cs-preview-actions { display: flex; gap: 8px; }
+    .cs-recent-card { padding: 10px 14px; border-radius: 12px; background: #141820; border: 1px solid #262c38; display: grid; gap: 8px; }
+    .cs-recent-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cs-btn-sm { padding: 4px 10px; font-size: 11.5px; border-radius: 6px; }
+    .cs-recent-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
+    .cs-recent-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 6px 8px; border-radius: 6px; background: #181c24; border: 1px solid #232a36; font-size: 12px; }
+    .cs-recent-head { font-weight: 600; color: #9ec5e6; white-space: nowrap; }
+    .cs-recent-text { color: #d5dbe6; word-break: break-word; }
+    .cs-recent-empty { font-size: 12px; color: #7f91ab; }
     @media (max-width: 440px) {
       .cs-form-grid { grid-template-columns: 1fr; }
     }
@@ -73,6 +89,36 @@
       </div>
       <p id="cs-1830-line" class="cs-line">Yükleniyor…</p>
       <button id="cs-undo-btn" class="cs-btn" type="button" data-rule-id="R-001">Geri Al</button>
+    </section>
+
+    <section id="cs-command-card" class="cs-cmd-card" aria-label="Hızlı Komut ve Önizleme">
+      <form id="cs-cmd-form" class="cs-cmd-form">
+        <input
+          id="cs-cmd-input"
+          class="cs-input"
+          type="text"
+          placeholder="Örn: ödeme Elektrik 450 KK kat:Fatura | özet R-001 | proje özet"
+          aria-label="Hızlı komut"
+        />
+        <button id="cs-cmd-preview-btn" class="cs-btn cs-btn-accent" type="submit">Önizle</button>
+      </form>
+      <p class="cs-cmd-hint">Komutlar: <code>ödeme …</code> · <code>kural R-003 auto 2/2</code> · <code>özet R-001</code> · <code>temizle R-002</code> · <code>snapshot csv</code> · <code>proje özet</code></p>
+      <p id="cs-cmd-status" class="cs-setup-status" role="status" aria-live="polite"></p>
+      <div id="cs-cmd-preview" class="cs-preview-box" hidden>
+        <p id="cs-cmd-preview-text" class="cs-preview-text"></p>
+        <div class="cs-preview-actions">
+          <button id="cs-cmd-confirm-btn" class="cs-btn cs-btn-accent" type="button">Onayla</button>
+          <button id="cs-cmd-cancel-btn" class="cs-btn" type="button">İptal</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="cs-recent-card" class="cs-recent-card" aria-label="Son Çıktılar">
+      <div class="cs-recent-bar">
+        <p class="cs-form-title">Son Çıktılar</p>
+        <button id="cs-recent-clear-btn" class="cs-btn cs-btn-sm" type="button">Temizle</button>
+      </div>
+      <ul id="cs-recent-list" class="cs-recent-list"></ul>
     </section>
 
     <details id="cs-setup-panel" class="cs-setup">
@@ -120,9 +166,11 @@
               <option value="butce-2027">Bütçe Takip ve Rapor 2027 (butce-2027)</option>
             </select>
             <button id="cs-refresh-projects-btn" class="cs-btn" type="button">Projeleri Yenile</button>
+            <button id="cs-projects-summary-btn" class="cs-btn" type="button">Salt-Okunur Özetler</button>
           </div>
 
           <ul id="cs-project-list" class="cs-project-list"></ul>
+          <ul id="cs-projects-summary-list" class="cs-project-list"></ul>
 
           <p id="cs-bridge-status" class="cs-setup-status" role="status" aria-live="polite"></p>
 
@@ -236,7 +284,7 @@
                 </label>
                 <label class="cs-field" for="cs-reg-actions">
                   İzinler (allowed_actions)
-                  <input id="cs-reg-actions" class="cs-input" type="text" value="read,export_snapshot" />
+                  <input id="cs-reg-actions" class="cs-input" type="text" value="read" />
                 </label>
                 <label class="cs-field" for="cs-reg-note">
                   Not (note)
@@ -252,15 +300,34 @@
   </main>
 
   <script type="module">
-    import { initCs1830Card, initCsSetupPanel, initCsProjectsBridge } from './cs-1830-card.js';
-    const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwvsUDJ61TZUV17SYhrWS_x1bQEp9gTpNfFiauwGJMswuCIp1yXTh8pp2P1GoY3ETrCrQ/exec';
+    import {
+      initCs1830Card,
+      initCsSetupPanel,
+      initCsProjectsBridge,
+      createRecentOutputsStore,
+      initCsCommandBar
+    } from './cs-1830-card.js';
+    const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwL4MqQVVxE0Hb2DwbzKGSub4lHZVEquRJrAbFqUss5nSJh0tqnMMrNCNLhzmd8fok8fA/exec';
     const selectEl = document.getElementById('cs-rule-select');
     const cardEl = document.getElementById('cs-1830-line');
     const undoBtnEl = document.getElementById('cs-undo-btn');
     const badgeEl = document.getElementById('cs-rule-badge');
     const ruleIdInputEl = document.getElementById('cs-form-rule-id');
+    const projectSelectEl = document.getElementById('cs-project-select');
 
-    let csCard = initCs1830Card({ webAppUrl: WEB_APP_URL, cardEl, undoBtnEl, badgeEl, ruleId: selectEl.value });
+    const recentOutputs = createRecentOutputsStore({
+      listEl: document.getElementById('cs-recent-list'),
+      clearBtnEl: document.getElementById('cs-recent-clear-btn')
+    });
+
+    let csCard = initCs1830Card({
+      webAppUrl: WEB_APP_URL,
+      cardEl,
+      undoBtnEl,
+      badgeEl,
+      ruleId: selectEl.value,
+      onLogOutput: (entry) => recentOutputs.push(entry)
+    });
     const csSetup = initCsSetupPanel({
       webAppUrl: WEB_APP_URL,
       getRuleId: () => selectEl.value,
@@ -269,6 +336,7 @@
       badgeEl,
       undoBtnEl,
       onRefresh: () => csCard.refresh(),
+      onLogOutput: (entry) => recentOutputs.push(entry),
       statusEl: document.getElementById('cs-setup-status'),
       formEl: document.getElementById('cs-upsert-form'),
       ruleIdInputEl,
@@ -282,10 +350,13 @@
 
     const csBridge = initCsProjectsBridge({
       webAppUrl: WEB_APP_URL,
-      projectSelectEl: document.getElementById('cs-project-select'),
+      projectSelectEl,
       refreshProjectsBtnEl: document.getElementById('cs-refresh-projects-btn'),
+      summaryBtnEl: document.getElementById('cs-projects-summary-btn'),
+      summaryListEl: document.getElementById('cs-projects-summary-list'),
       projectListEl: document.getElementById('cs-project-list'),
       statusEl: document.getElementById('cs-bridge-status'),
+      onLogOutput: (entry) => recentOutputs.push(entry),
       paymentFormEl: document.getElementById('cs-payment-form'),
       payItemEl: document.getElementById('cs-pay-item'),
       payAmountEl: document.getElementById('cs-pay-amount'),
@@ -308,18 +379,45 @@
       regNoteEl: document.getElementById('cs-reg-note')
     });
 
+    const csCmdBar = initCsCommandBar({
+      webAppUrl: WEB_APP_URL,
+      getRuleId: () => selectEl.value,
+      getProjectId: () => (projectSelectEl && projectSelectEl.value) || 'butce-2027',
+      selectEl,
+      onRefreshCard: () => csCard.refresh(),
+      onRefreshProjects: (announce) => csBridge.refreshProjects(announce),
+      onLogOutput: (entry) => recentOutputs.push(entry),
+      formEl: document.getElementById('cs-cmd-form'),
+      inputEl: document.getElementById('cs-cmd-input'),
+      previewBtnEl: document.getElementById('cs-cmd-preview-btn'),
+      previewBoxEl: document.getElementById('cs-cmd-preview'),
+      previewTextEl: document.getElementById('cs-cmd-preview-text'),
+      confirmBtnEl: document.getElementById('cs-cmd-confirm-btn'),
+      cancelBtnEl: document.getElementById('cs-cmd-cancel-btn'),
+      statusEl: document.getElementById('cs-cmd-status')
+    });
+
     selectEl.addEventListener('change', () => {
       csCard.destroy();
       cardEl.textContent = 'Yükleniyor…';
       undoBtnEl.dataset.ruleId = selectEl.value;
       if (ruleIdInputEl) ruleIdInputEl.value = selectEl.value;
-      csCard = initCs1830Card({ webAppUrl: WEB_APP_URL, cardEl, undoBtnEl, badgeEl, ruleId: selectEl.value });
+      csCard = initCs1830Card({
+        webAppUrl: WEB_APP_URL,
+        cardEl,
+        undoBtnEl,
+        badgeEl,
+        ruleId: selectEl.value,
+        onLogOutput: (entry) => recentOutputs.push(entry)
+      });
     });
 
     window.addEventListener('pagehide', () => {
       csCard.destroy();
       csSetup.destroy();
       csBridge.destroy();
+      csCmdBar.destroy();
+      recentOutputs.destroy();
     }, { once: true });
 
     if ('serviceWorker' in navigator) {
