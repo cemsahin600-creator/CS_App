@@ -664,6 +664,109 @@ function csvEscape_(value) {
   return text;
 }
 
+function buildProjectReadOnlySummary_(project) {
+  const targetSs = SpreadsheetApp.openById(project.sheet_id);
+  const sheetNames = targetSs.getSheets().map((s) => s.getName());
+  const allowedList = parseAllowedActions_(project.allowed_actions);
+  const writableActions = allowedList.filter((a) => a !== 'read');
+  const readOnly = writableActions.length === 0;
+  const checkedAt = nowIsoTs_();
+
+  const paymentsSheet = targetSs.getSheetByName(BUDGET_PAYMENTS_SHEET);
+  if (paymentsSheet) {
+    const lastPop = findLastPopulatedPaymentRow_(paymentsSheet);
+    let rowCount = 0;
+    let paidCount = 0;
+    let unpaidCount = 0;
+    let plannedTotal = 0;
+    let paidTotal = 0;
+    const nextUnpaid = [];
+
+    if (lastPop >= 2) {
+      const range = paymentsSheet.getRange(2, 1, lastPop - 1, 13);
+      const rawValues = range.getValues();
+      const displayValues = range.getDisplayValues();
+      rowCount = rawValues.length;
+
+      for (let i = 0; i < rawValues.length; i += 1) {
+        const r = rawValues[i];
+        const d = displayValues[i];
+        const planned = typeof r[7] === 'number' && isFinite(r[7]) ? r[7] : 0;
+        const paid = typeof r[8] === 'number' && isFinite(r[8]) ? r[8] : 0;
+        plannedTotal += planned;
+        paidTotal += paid;
+        if (r[9] === true) {
+          paidCount += 1;
+        } else {
+          unpaidCount += 1;
+          if (nextUnpaid.length < 3) {
+            nextUnpaid.push({
+              odeme_id: String(d[0] || '').trim(),
+              odeme_kalemi: String(d[4] || '').trim(),
+              son_odeme_tarihi: String(d[5] || '').trim(),
+              planlanan_tutar: String(d[7] || '').trim()
+            });
+          }
+        }
+      }
+    }
+
+    const plannedRounded = Math.round(plannedTotal * 100) / 100;
+    const paidRounded = Math.round(paidTotal * 100) / 100;
+    const remainingRounded = Math.round((plannedRounded - paidRounded) * 100) / 100;
+
+    return {
+      project_id: project.project_id,
+      name: project.name,
+      kind: project.kind,
+      status: project.status,
+      allowed_actions: allowedList,
+      writable_actions: writableActions,
+      read_only: readOnly,
+      sheets: sheetNames,
+      sheet_name: BUDGET_PAYMENTS_SHEET,
+      row_count: rowCount,
+      paid_count: paidCount,
+      unpaid_count: unpaidCount,
+      planned_total: plannedRounded,
+      paid_total: paidRounded,
+      remaining_total: remainingRounded,
+      next_unpaid: nextUnpaid,
+      headline: `${rowCount} ödeme · ${paidCount} ödendi / ${unpaidCount} bekleyen · Planlanan: ₺${plannedRounded.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      checked_at: checkedAt
+    };
+  }
+
+  const firstSheet = targetSs.getSheets()[0];
+  const sheetName = firstSheet ? firstSheet.getName() : '';
+  let rowCount = 0;
+  let headers = [];
+  if (firstSheet) {
+    const lastRow = firstSheet.getLastRow();
+    const lastCol = Math.max(1, firstSheet.getLastColumn());
+    if (lastRow >= 1) {
+      headers = firstSheet.getRange(1, 1, 1, Math.min(lastCol, 15)).getDisplayValues()[0];
+    }
+    rowCount = Math.max(0, lastRow - 1);
+  }
+
+  return {
+    project_id: project.project_id,
+    name: project.name,
+    kind: project.kind,
+    status: project.status,
+    allowed_actions: allowedList,
+    writable_actions: writableActions,
+    read_only: readOnly,
+    sheets: sheetNames,
+    sheet_name: sheetName,
+    headers,
+    row_count: rowCount,
+    headline: `${sheetName || 'Sayfa'} · ${rowCount} satır${readOnly ? ' (salt-okunur)' : ''}`,
+    checked_at: checkedAt
+  };
+}
+
 function doGet(e) {
   try {
     const action = String((e && e.parameter && e.parameter.action) || '').trim().toLowerCase();
@@ -674,6 +777,46 @@ function doGet(e) {
         ok: true,
         action: 'projects',
         projects: listAllProjects_(projectsSheet)
+      });
+    }
+
+    if (action === 'project_summary' || action === 'projects_summary') {
+      const targetProjectId = String((e && e.parameter && e.parameter.project_id) || '').trim();
+      if (targetProjectId) {
+        const project = assertAllowedProject_(projectsSheet, targetProjectId, 'read');
+        return jsonResponse_({
+          ok: true,
+          action: 'project_summary',
+          project_id: project.project_id,
+          summary: buildProjectReadOnlySummary_(project)
+        });
+      }
+
+      const activeProjects = listAllProjects_(projectsSheet).filter((p) => {
+        if (p.status !== 'active') return false;
+        return parseAllowedActions_(p.allowed_actions).indexOf('read') !== -1;
+      });
+      const summaries = [];
+      for (let i = 0; i < activeProjects.length; i += 1) {
+        const proj = activeProjects[i];
+        try {
+          summaries.push(buildProjectReadOnlySummary_(proj));
+        } catch (projErr) {
+          summaries.push({
+            project_id: proj.project_id,
+            name: proj.name,
+            status: proj.status,
+            ok: false,
+            error: projErr && projErr.message ? projErr.message : String(projErr)
+          });
+        }
+      }
+
+      return jsonResponse_({
+        ok: true,
+        action: 'project_summary',
+        count: summaries.length,
+        summaries
       });
     }
 
@@ -722,18 +865,33 @@ function handleUpsertRule_(payload, sourceTs) {
   const rawTitle = String(payload.title || '').trim();
   const verify = String(payload.verify || '').trim() || (mode === 'snoozed' ? '0/2' : '2/2');
   const note = String(payload.note || ('upsert:' + sourceTs)).trim();
+  const dryRun = payload.dry_run === true || String(payload.dry_run || '').toLowerCase() === 'true';
 
   return withScriptLock_(() => {
     const { rulesSheet } = ensureSheets_();
     const existing = findRuleRow_(rulesSheet, ruleId);
-    let rowIndex;
-    let operation;
-    let finalTitle;
+    const operation = existing ? 'updated' : 'inserted';
+    const finalTitle = existing ? (rawTitle || existing.title || ruleId) : (rawTitle || ruleId);
 
+    if (dryRun) {
+      return jsonResponse_({
+        ok: true,
+        action: 'upsert_rule',
+        dry_run: true,
+        operation,
+        rule_id: ruleId,
+        rule: {
+          rule_id: ruleId,
+          title: finalTitle,
+          mode,
+          verify
+        }
+      });
+    }
+
+    let rowIndex;
     if (existing) {
-      operation = 'updated';
       rowIndex = existing.rowIndex;
-      finalTitle = rawTitle || existing.title || ruleId;
       writeRuleRow_(rulesSheet, rowIndex, [
         ruleId,
         finalTitle,
@@ -745,9 +903,7 @@ function handleUpsertRule_(payload, sourceTs) {
         note
       ]);
     } else {
-      operation = 'inserted';
       rowIndex = rulesSheet.getLastRow() + 1;
-      finalTitle = rawTitle || ruleId;
       writeRuleRow_(rulesSheet, rowIndex, [
         ruleId,
         finalTitle,
@@ -764,6 +920,7 @@ function handleUpsertRule_(payload, sourceTs) {
     return jsonResponse_({
       ok: true,
       action: 'upsert_rule',
+      dry_run: false,
       operation,
       rule_id: ruleId,
       row_index: rowIndex,
@@ -778,11 +935,12 @@ function handleUpsertRule_(payload, sourceTs) {
   });
 }
 
-function handleRunSummary_(ruleId, sourceTs) {
+function handleRunSummary_(ruleId, sourceTs, dryRunFlag) {
   const targetRuleId = String(ruleId || 'R-001').trim() || 'R-001';
   const dayDate = todayIsoDate_();
   const runTs = String(sourceTs || nowIsoTs_()).trim() || nowIsoTs_();
   const manualNote = `manual_1830:${runTs}`;
+  const dryRun = dryRunFlag === true || String(dryRunFlag || '').toLowerCase() === 'true';
 
   return withScriptLock_(() => {
     const { rulesSheet, summarySheet } = ensureSheets_();
@@ -792,6 +950,23 @@ function handleRunSummary_(ruleId, sourceTs) {
     }
 
     const { nextMode, nextVerify, summaryLine } = evaluateDailyRuleTransition_(rule, dayDate);
+    if (dryRun) {
+      return jsonResponse_({
+        ok: true,
+        action: 'run_summary',
+        dry_run: true,
+        rule_id: rule.rule_id,
+        summary: {
+          rule_id: rule.rule_id,
+          day_date: dayDate,
+          summary_line: summaryLine,
+          note: manualNote,
+          mode: nextMode,
+          verify: nextVerify
+        }
+      });
+    }
+
     writeRuleRow_(rulesSheet, rule.rowIndex, [
       rule.rule_id,
       rule.title,
@@ -809,6 +984,7 @@ function handleRunSummary_(ruleId, sourceTs) {
     return jsonResponse_({
       ok: true,
       action: 'run_summary',
+      dry_run: false,
       rule_id: rule.rule_id,
       row_index: rowIndex,
       summary: {
@@ -823,8 +999,9 @@ function handleRunSummary_(ruleId, sourceTs) {
   });
 }
 
-function handleResetRuleTest_(ruleId) {
+function handleResetRuleTest_(ruleId, dryRunFlag) {
   const targetRuleId = String(ruleId || 'R-001').trim() || 'R-001';
+  const dryRun = dryRunFlag === true || String(dryRunFlag || '').toLowerCase() === 'true';
 
   return withScriptLock_(() => {
     const { rulesSheet, summarySheet } = ensureSheets_();
@@ -833,7 +1010,7 @@ function handleResetRuleTest_(ruleId) {
       return jsonResponse_({ ok: false, error: 'rule_not_found', rule_id: targetRuleId });
     }
 
-    let deletedRows = 0;
+    const matchingRows = [];
     const lastRow = summarySheet.getLastRow();
     if (lastRow > 1) {
       const values = summarySheet
@@ -846,11 +1023,25 @@ function handleResetRuleTest_(ruleId) {
           rowRuleId === rule.rule_id &&
           (rowNote.indexOf('undo_test:') === 0 || rowNote.indexOf('undo:') === 0)
         ) {
-          summarySheet.deleteRow(i + 2);
-          deletedRows += 1;
+          matchingRows.push(i + 2);
         }
       }
     }
+
+    if (dryRun) {
+      return jsonResponse_({
+        ok: true,
+        action: 'reset_rule_test',
+        dry_run: true,
+        rule_id: rule.rule_id,
+        would_delete_rows: matchingRows.length
+      });
+    }
+
+    for (let j = 0; j < matchingRows.length; j += 1) {
+      summarySheet.deleteRow(matchingRows[j]);
+    }
+    const deletedRows = matchingRows.length;
 
     writeRuleRow_(rulesSheet, rule.rowIndex, [
       rule.rule_id,
@@ -870,6 +1061,7 @@ function handleResetRuleTest_(ruleId) {
     return jsonResponse_({
       ok: true,
       action: 'reset_rule_test',
+      dry_run: false,
       rule_id: rule.rule_id,
       deleted_rows: deletedRows,
       reactivated,
@@ -903,7 +1095,7 @@ function handleRegisterProject_(payload, sourceTs) {
 
   const requestedActions = parseAllowedActions_(
     payload.allowed_actions == null || String(payload.allowed_actions).trim() === ''
-      ? 'read,export_snapshot'
+      ? 'read'
       : payload.allowed_actions
   );
   if (requestedActions.length === 0) {
@@ -1295,10 +1487,10 @@ function doPost(e) {
       return handleUpsertRule_(payload, sourceTs);
     }
     if (action === 'run_summary') {
-      return handleRunSummary_(payload.rule_id, sourceTs);
+      return handleRunSummary_(payload.rule_id, sourceTs, payload.dry_run);
     }
     if (action === 'reset_rule_test') {
-      return handleResetRuleTest_(payload.rule_id);
+      return handleResetRuleTest_(payload.rule_id, payload.dry_run);
     }
     if (action === 'register_project') {
       return handleRegisterProject_(payload, sourceTs);
@@ -1639,10 +1831,49 @@ function testProjectBridgeDryRun() {
       throw new Error('export_snapshot_dry_run_failed: ' + JSON.stringify(snapshotDryRun));
     }
 
+    const projectSummaryRes = JSON.parse(doGet({ parameter: { action: 'project_summary' } }).getContent());
+    if (!projectSummaryRes.ok || !Array.isArray(projectSummaryRes.summaries) || projectSummaryRes.summaries.length === 0) {
+      throw new Error('project_summary_get_failed: ' + JSON.stringify(projectSummaryRes));
+    }
+
+    const upsertDryRun = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'upsert_rule',
+          rule_id: 'R-001',
+          mode: 'auto',
+          verify: '2/2',
+          dry_run: true
+        })
+      }
+    }).getContent());
+    if (!upsertDryRun.ok || !upsertDryRun.dry_run) {
+      throw new Error('upsert_rule_dry_run_failed: ' + JSON.stringify(upsertDryRun));
+    }
+
+    const runSummaryDryRun = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'run_summary',
+          rule_id: 'R-001',
+          dry_run: true
+        })
+      }
+    }).getContent());
+    if (!runSummaryDryRun.ok || !runSummaryDryRun.dry_run) {
+      throw new Error('run_summary_dry_run_failed: ' + JSON.stringify(runSummaryDryRun));
+    }
+
     const result = {
       ok: true,
       projects_count: projectsRes.projects.length,
       allowlist_blocked_error: blockedRes.error,
+      project_summary_count: projectSummaryRes.summaries.length,
+      project_summary_first: projectSummaryRes.summaries[0],
+      upsert_dry_run: upsertDryRun,
+      run_summary_dry_run: runSummaryDryRun,
       append_payment_dry_run: paymentDryRun,
       export_snapshot_dry_run: snapshotDryRun
     };
