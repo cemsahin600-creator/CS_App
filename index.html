@@ -33,11 +33,23 @@
     .cs-setup-status { margin: 0; min-height: 18px; font-size: 12.5px; line-height: 1.45; color: #9fb0c8; word-break: break-word; }
     .cs-setup-status[data-kind="ok"] { color: #7ae2a8; }
     .cs-setup-status[data-kind="error"] { color: #ff8f8f; }
+    .cs-status-link { color: #7dd3fc; text-decoration: underline; }
     .cs-form { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid #262c38; }
     .cs-form-title { margin: 0; font-size: 13px; font-weight: 600; color: #c7d0df; }
     .cs-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .cs-field { display: grid; gap: 4px; font-size: 12px; color: #9fb0c8; }
+    .cs-field-wide { grid-column: 1 / -1; }
     .cs-field .cs-input, .cs-field .cs-select { width: 100%; }
+    .cs-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9fb0c8; }
+    .cs-bridge { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid #2b3240; }
+    .cs-project-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cs-project-bar .cs-select { flex: 1 1 220px; min-width: 0; }
+    .cs-project-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+    .cs-project-item { padding: 8px 10px; border-radius: 8px; background: #141820; border: 1px solid #262c38; display: grid; gap: 2px; font-size: 12.5px; }
+    .cs-project-meta { color: #8b9bb4; font-size: 11.5px; word-break: break-word; }
+    .cs-subdetails { border-radius: 8px; background: #141820; border: 1px solid #262c38; }
+    .cs-subdetails > summary { padding: 9px 12px; font-size: 12.5px; font-weight: 600; color: #c7d0df; cursor: pointer; }
+    .cs-subdetails .cs-form { padding: 0 12px 12px; border-top: 1px solid #262c38; }
     @media (max-width: 440px) {
       .cs-form-grid { grid-template-columns: 1fr; }
     }
@@ -99,13 +111,149 @@
           </div>
           <button id="cs-upsert-submit-btn" class="cs-btn cs-btn-accent" type="submit">Kural Ekle / Güncelle</button>
         </form>
+
+        <section id="cs-projects-section" class="cs-bridge" aria-label="Drive Projeleri ve Ödeme">
+          <p class="cs-form-title">Drive Projeleri &amp; Ödeme</p>
+
+          <div class="cs-project-bar">
+            <select id="cs-project-select" class="cs-select" aria-label="Proje seç">
+              <option value="butce-2027">Bütçe Takip ve Rapor 2027 (butce-2027)</option>
+            </select>
+            <button id="cs-refresh-projects-btn" class="cs-btn" type="button">Projeleri Yenile</button>
+          </div>
+
+          <ul id="cs-project-list" class="cs-project-list"></ul>
+
+          <p id="cs-bridge-status" class="cs-setup-status" role="status" aria-live="polite"></p>
+
+          <form id="cs-payment-form" class="cs-form">
+            <p class="cs-form-title">Hızlı Ödeme Ekle (Aylık Ödemeler)</p>
+            <div class="cs-form-grid">
+              <label class="cs-field cs-field-wide" for="cs-pay-item">
+                Ödeme Kalemi
+                <input id="cs-pay-item" name="odeme_kalemi" class="cs-input" type="text" placeholder="Örn: Elektrik Faturası" required />
+              </label>
+              <label class="cs-field" for="cs-pay-amount">
+                Tutar (₺)
+                <input id="cs-pay-amount" name="tutar" class="cs-input" type="text" inputmode="decimal" placeholder="1250,50" required />
+              </label>
+              <label class="cs-field" for="cs-pay-date">
+                Son Ödeme Tarihi (boşsa bugün)
+                <input id="cs-pay-date" name="tarih" class="cs-input" type="date" />
+              </label>
+              <label class="cs-field" for="cs-pay-group">
+                Grup
+                <input id="cs-pay-group" name="grup" class="cs-input" type="text" list="cs-pay-groups" placeholder="DİĞER" />
+                <datalist id="cs-pay-groups">
+                  <option value="EK HESAPLAR"></option>
+                  <option value="KREDİ KARTI"></option>
+                  <option value="KREDİLER"></option>
+                  <option value="FATURALAR"></option>
+                  <option value="DİĞER"></option>
+                </datalist>
+              </label>
+              <label class="cs-field" for="cs-pay-category">
+                Kategori
+                <input id="cs-pay-category" name="kategori" class="cs-input" type="text" list="cs-pay-categories" placeholder="Diğer" />
+                <datalist id="cs-pay-categories">
+                  <option value="Kira"></option>
+                  <option value="Fatura"></option>
+                  <option value="Faiz"></option>
+                  <option value="Krediler"></option>
+                  <option value="Transfer"></option>
+                  <option value="Vergi"></option>
+                  <option value="Yakıt"></option>
+                  <option value="Market"></option>
+                  <option value="Gıda"></option>
+                  <option value="Ulaşım"></option>
+                  <option value="Araç Masrafları"></option>
+                  <option value="Sağlık Giderleri"></option>
+                  <option value="Ev Harcamaları"></option>
+                  <option value="Online İşlemler"></option>
+                  <option value="Yatırım/Birikim Harcamaları"></option>
+                  <option value="Diğer"></option>
+                </datalist>
+              </label>
+              <label class="cs-field" for="cs-pay-status-code">
+                Durum Kodu
+                <select id="cs-pay-status-code" name="durum_kodu" class="cs-select">
+                  <option value="Y">Y</option>
+                  <option value="KK">KK</option>
+                  <option value="N">N</option>
+                </select>
+              </label>
+              <label class="cs-field" for="cs-pay-note">
+                Açıklama
+                <input id="cs-pay-note" name="aciklama" class="cs-input" type="text" placeholder="İsteğe bağlı not" />
+              </label>
+            </div>
+            <label class="cs-check" for="cs-pay-dry-run">
+              <input id="cs-pay-dry-run" type="checkbox" />
+              Önizleme (dry_run — tabloya yazmaz)
+            </label>
+            <button id="cs-pay-submit-btn" class="cs-btn cs-btn-accent" type="submit">Ödeme Ekle</button>
+          </form>
+
+          <div class="cs-project-bar">
+            <select id="cs-export-format" class="cs-select" aria-label="Çıktı formatı">
+              <option value="json">JSON</option>
+              <option value="csv">CSV</option>
+            </select>
+            <button id="cs-export-snapshot-btn" class="cs-btn" type="button">Drive'a Özet Çıktısı Al</button>
+          </div>
+
+          <details id="cs-register-project-panel" class="cs-subdetails">
+            <summary>Yeni Proje Bağla / Güncelle</summary>
+            <form id="cs-register-project-form" class="cs-form">
+              <div class="cs-form-grid">
+                <label class="cs-field" for="cs-reg-project-id">
+                  Proje ID (project_id)
+                  <input id="cs-reg-project-id" class="cs-input" type="text" placeholder="ornek-proje" required />
+                </label>
+                <label class="cs-field" for="cs-reg-name">
+                  Proje Adı (name)
+                  <input id="cs-reg-name" class="cs-input" type="text" placeholder="Proje adı" />
+                </label>
+                <label class="cs-field" for="cs-reg-kind">
+                  Tür (kind)
+                  <input id="cs-reg-kind" class="cs-input" type="text" value="sheet" />
+                </label>
+                <label class="cs-field" for="cs-reg-status">
+                  Durum (status)
+                  <select id="cs-reg-status" class="cs-select">
+                    <option value="active">active</option>
+                    <option value="inactive">inactive</option>
+                    <option value="paused">paused</option>
+                  </select>
+                </label>
+                <label class="cs-field cs-field-wide" for="cs-reg-sheet-id">
+                  Tablo ID veya URL (sheet_id)
+                  <input id="cs-reg-sheet-id" class="cs-input" type="text" placeholder="Google Sheets ID veya URL" />
+                </label>
+                <label class="cs-field cs-field-wide" for="cs-reg-folder-id">
+                  Drive Klasör ID veya URL (folder_id)
+                  <input id="cs-reg-folder-id" class="cs-input" type="text" placeholder="İsteğe bağlı Drive klasör ID" />
+                </label>
+                <label class="cs-field" for="cs-reg-actions">
+                  İzinler (allowed_actions)
+                  <input id="cs-reg-actions" class="cs-input" type="text" value="read,export_snapshot" />
+                </label>
+                <label class="cs-field" for="cs-reg-note">
+                  Not (note)
+                  <input id="cs-reg-note" class="cs-input" type="text" placeholder="İsteğe bağlı" />
+                </label>
+              </div>
+              <button id="cs-reg-submit-btn" class="cs-btn cs-btn-accent" type="submit">Proje Kaydet</button>
+            </form>
+          </details>
+        </section>
       </div>
     </details>
   </main>
 
   <script type="module">
-    import { initCs1830Card, initCsSetupPanel } from './cs-1830-card.js';
-    const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbw6WkS7a2vnaaWh19FZWTprFQilPMevAZrL37fJ-Dla9rFPx8gfu4K2RcOMDM8NyB8y0A/exec';
+    import { initCs1830Card, initCsSetupPanel, initCsProjectsBridge } from './cs-1830-card.js';
+    const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwvsUDJ61TZUV17SYhrWS_x1bQEp9gTpNfFiauwGJMswuCIp1yXTh8pp2P1GoY3ETrCrQ/exec';
     const selectEl = document.getElementById('cs-rule-select');
     const cardEl = document.getElementById('cs-1830-line');
     const undoBtnEl = document.getElementById('cs-undo-btn');
@@ -132,6 +280,34 @@
       checkStatusBtnEl: document.getElementById('cs-check-status-btn')
     });
 
+    const csBridge = initCsProjectsBridge({
+      webAppUrl: WEB_APP_URL,
+      projectSelectEl: document.getElementById('cs-project-select'),
+      refreshProjectsBtnEl: document.getElementById('cs-refresh-projects-btn'),
+      projectListEl: document.getElementById('cs-project-list'),
+      statusEl: document.getElementById('cs-bridge-status'),
+      paymentFormEl: document.getElementById('cs-payment-form'),
+      payItemEl: document.getElementById('cs-pay-item'),
+      payAmountEl: document.getElementById('cs-pay-amount'),
+      payDateEl: document.getElementById('cs-pay-date'),
+      payGroupEl: document.getElementById('cs-pay-group'),
+      payCategoryEl: document.getElementById('cs-pay-category'),
+      payStatusCodeEl: document.getElementById('cs-pay-status-code'),
+      payNoteEl: document.getElementById('cs-pay-note'),
+      payDryRunEl: document.getElementById('cs-pay-dry-run'),
+      exportFormatEl: document.getElementById('cs-export-format'),
+      exportSnapshotBtnEl: document.getElementById('cs-export-snapshot-btn'),
+      registerFormEl: document.getElementById('cs-register-project-form'),
+      regProjectIdEl: document.getElementById('cs-reg-project-id'),
+      regNameEl: document.getElementById('cs-reg-name'),
+      regKindEl: document.getElementById('cs-reg-kind'),
+      regSheetIdEl: document.getElementById('cs-reg-sheet-id'),
+      regFolderIdEl: document.getElementById('cs-reg-folder-id'),
+      regActionsEl: document.getElementById('cs-reg-actions'),
+      regStatusEl: document.getElementById('cs-reg-status'),
+      regNoteEl: document.getElementById('cs-reg-note')
+    });
+
     selectEl.addEventListener('change', () => {
       csCard.destroy();
       cardEl.textContent = 'Yükleniyor…';
@@ -143,6 +319,7 @@
     window.addEventListener('pagehide', () => {
       csCard.destroy();
       csSetup.destroy();
+      csBridge.destroy();
     }, { once: true });
 
     if ('serviceWorker' in navigator) {

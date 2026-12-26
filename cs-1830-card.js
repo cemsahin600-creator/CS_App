@@ -98,6 +98,88 @@ export function resetRuleTest({ webAppUrl, ruleId }) {
   });
 }
 
+export async function loadProjects({ webAppUrl }) {
+  const url = new URL(webAppUrl);
+  url.searchParams.set('action', 'projects');
+  const res = await fetch(url.toString(), { method: 'GET', cache: 'no-store' });
+  const data = await parseJsonResponseSafe_(res);
+  if (!data.ok) throw new Error(data.error || 'projects_load_failed');
+  return data;
+}
+
+export function registerProject({
+  webAppUrl,
+  projectId,
+  name = '',
+  kind = 'sheet',
+  sheetId = '',
+  folderId = '',
+  allowedActions = 'read,export_snapshot',
+  status = 'active',
+  note = ''
+}) {
+  return postCsAction({
+    webAppUrl,
+    payload: {
+      action: 'register_project',
+      project_id: projectId,
+      name,
+      kind,
+      sheet_id: sheetId,
+      folder_id: folderId,
+      allowed_actions: allowedActions,
+      status,
+      note
+    }
+  });
+}
+
+export function appendPayment({
+  webAppUrl,
+  projectId = 'butce-2027',
+  odemeKalemi,
+  tutar,
+  tarih = '',
+  grup = '',
+  kategori = '',
+  durumKodu = 'Y',
+  aciklama = '',
+  dryRun = false
+}) {
+  return postCsAction({
+    webAppUrl,
+    payload: {
+      action: 'append_payment',
+      project_id: projectId,
+      odeme_kalemi: odemeKalemi,
+      tutar,
+      tarih,
+      grup,
+      kategori,
+      durum_kodu: durumKodu,
+      aciklama,
+      dry_run: Boolean(dryRun)
+    }
+  });
+}
+
+export function exportProjectSnapshot({
+  webAppUrl,
+  projectId = 'butce-2027',
+  format = 'json',
+  dryRun = false
+}) {
+  return postCsAction({
+    webAppUrl,
+    payload: {
+      action: 'export_snapshot',
+      project_id: projectId,
+      format,
+      dry_run: Boolean(dryRun)
+    }
+  });
+}
+
 export function syncRuleSelectOptions(selectEl, rules = []) {
   if (!selectEl || !Array.isArray(rules)) return;
   const existing = new Set(Array.from(selectEl.options, (opt) => opt.value));
@@ -321,6 +403,260 @@ export function initCsSetupPanel({
   }
 
   return {
+    destroy() {
+      while (cleanups.length > 0) {
+        cleanups.pop()();
+      }
+    }
+  };
+}
+
+export function initCsProjectsBridge({
+  webAppUrl,
+  projectSelectEl,
+  refreshProjectsBtnEl,
+  projectListEl,
+  statusEl,
+  paymentFormEl,
+  payItemEl,
+  payAmountEl,
+  payDateEl,
+  payGroupEl,
+  payCategoryEl,
+  payStatusCodeEl,
+  payNoteEl,
+  payDryRunEl,
+  exportFormatEl,
+  exportSnapshotBtnEl,
+  registerFormEl,
+  regProjectIdEl,
+  regNameEl,
+  regKindEl,
+  regSheetIdEl,
+  regFolderIdEl,
+  regActionsEl,
+  regStatusEl,
+  regNoteEl
+}) {
+  const cleanups = [];
+
+  const setStatus = (text, kind = 'info', linkInfo = null) => {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.dataset.kind = kind;
+    if (linkInfo && linkInfo.url) {
+      const sep = document.createTextNode(' · ');
+      const a = document.createElement('a');
+      a.href = linkInfo.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = linkInfo.label || 'Dosyayı aç';
+      a.className = 'cs-status-link';
+      statusEl.appendChild(sep);
+      statusEl.appendChild(a);
+    }
+  };
+
+  const withBusy = async (el, fn) => {
+    if (el) el.disabled = true;
+    try {
+      return await fn();
+    } finally {
+      if (el) el.disabled = false;
+    }
+  };
+
+  const renderProjects = (projects = []) => {
+    if (projectSelectEl) {
+      const prev = projectSelectEl.value;
+      projectSelectEl.textContent = '';
+      for (const proj of projects) {
+        const opt = document.createElement('option');
+        opt.value = proj.project_id;
+        opt.textContent = `${proj.name} (${proj.project_id})`;
+        projectSelectEl.appendChild(opt);
+      }
+      if (projects.some((p) => p.project_id === prev)) {
+        projectSelectEl.value = prev;
+      } else if (projects.some((p) => p.project_id === 'butce-2027')) {
+        projectSelectEl.value = 'butce-2027';
+      }
+    }
+
+    if (projectListEl) {
+      projectListEl.textContent = '';
+      if (projects.length === 0) {
+        const li = document.createElement('li');
+        li.textContent = 'Kayıtlı proje yok.';
+        projectListEl.appendChild(li);
+        return;
+      }
+      for (const proj of projects) {
+        const li = document.createElement('li');
+        li.className = 'cs-project-item';
+        const title = document.createElement('strong');
+        title.textContent = proj.name;
+        const meta = document.createElement('span');
+        meta.className = 'cs-project-meta';
+        meta.textContent = `${proj.project_id} · ${proj.status} · [${proj.allowed_actions || '-'}]`;
+        li.appendChild(title);
+        li.appendChild(meta);
+        projectListEl.appendChild(li);
+      }
+    }
+  };
+
+  const refreshProjects = async (announce = false) => {
+    if (announce) setStatus('Projeler yükleniyor…', 'info');
+    try {
+      const data = await loadProjects({ webAppUrl });
+      const projects = data.projects || [];
+      renderProjects(projects);
+      if (announce) {
+        setStatus(`Projeler yüklendi: ${projects.length} kayıt`, 'ok');
+      }
+      return data;
+    } catch (err) {
+      setStatus(`Hata: ${err.message}`, 'error');
+    }
+  };
+
+  if (refreshProjectsBtnEl) {
+    const onRefreshClick = async () => {
+      await withBusy(refreshProjectsBtnEl, async () => {
+        await refreshProjects(true);
+      });
+    };
+    refreshProjectsBtnEl.addEventListener('click', onRefreshClick);
+    cleanups.push(() => refreshProjectsBtnEl.removeEventListener('click', onRefreshClick));
+  }
+
+  if (paymentFormEl) {
+    const submitBtn = paymentFormEl.querySelector('button[type="submit"]');
+    const onPaySubmit = async (event) => {
+      event.preventDefault();
+      const projectId = (projectSelectEl && projectSelectEl.value) || 'butce-2027';
+      const odemeKalemi = String(payItemEl ? payItemEl.value : '').trim();
+      const tutar = String(payAmountEl ? payAmountEl.value : '').trim();
+      const tarih = String(payDateEl ? payDateEl.value : '').trim();
+      const grup = String(payGroupEl ? payGroupEl.value : '').trim();
+      const kategori = String(payCategoryEl ? payCategoryEl.value : '').trim();
+      const durumKodu = String(payStatusCodeEl ? payStatusCodeEl.value : 'Y').trim() || 'Y';
+      const aciklama = String(payNoteEl ? payNoteEl.value : '').trim();
+      const dryRun = Boolean(payDryRunEl && payDryRunEl.checked);
+
+      if (!odemeKalemi || !tutar) {
+        setStatus('Hata: Ödeme Kalemi ve Tutar zorunludur.', 'error');
+        return;
+      }
+
+      setStatus(dryRun ? 'Ödeme önizlemesi hesaplanıyor…' : 'Ödeme kaydediliyor…', 'info');
+      await withBusy(submitBtn, async () => {
+        try {
+          const data = await appendPayment({
+            webAppUrl,
+            projectId,
+            odemeKalemi,
+            tutar,
+            tarih,
+            grup,
+            kategori,
+            durumKodu,
+            aciklama,
+            dryRun
+          });
+          const p = data.payment || {};
+          const rowNo = data.row_index || data.target_row || '-';
+          const prefix = data.dry_run ? 'Önizleme (dry_run · yazılmadı)' : 'Ödeme eklendi';
+          setStatus(
+            `${prefix}: ${p.odeme_id} · ${p.ay} (${p.ay_no}) · ${p.grup} · ${p.kategori} · ${p.durum_kodu} · ${p.odeme_kalemi} · ₺${p.planlanan_tutar} (satır: ${rowNo})`,
+            'ok'
+          );
+          if (!data.dry_run && paymentFormEl) {
+            paymentFormEl.reset();
+            if (payStatusCodeEl) payStatusCodeEl.value = 'Y';
+          }
+        } catch (err) {
+          setStatus(`Hata: ${err.message}`, 'error');
+        }
+      });
+    };
+    paymentFormEl.addEventListener('submit', onPaySubmit);
+    cleanups.push(() => paymentFormEl.removeEventListener('submit', onPaySubmit));
+  }
+
+  if (exportSnapshotBtnEl) {
+    const onExportClick = async () => {
+      const projectId = (projectSelectEl && projectSelectEl.value) || 'butce-2027';
+      const format = String(exportFormatEl ? exportFormatEl.value : 'json').trim() || 'json';
+      setStatus(`Özet çıktısı hazırlanıyor (${projectId} · ${format.toUpperCase()})…`, 'info');
+      await withBusy(exportSnapshotBtnEl, async () => {
+        try {
+          const data = await exportProjectSnapshot({ webAppUrl, projectId, format });
+          const count = data.stats && data.stats.row_count != null ? data.stats.row_count : '-';
+          setStatus(
+            `Özet oluşturuldu: ${data.file_name} (${data.folder_name} · ${count} satır)`,
+            'ok',
+            data.file_url ? { url: data.file_url, label: "Drive'da aç" } : null
+          );
+        } catch (err) {
+          setStatus(`Hata: ${err.message}`, 'error');
+        }
+      });
+    };
+    exportSnapshotBtnEl.addEventListener('click', onExportClick);
+    cleanups.push(() => exportSnapshotBtnEl.removeEventListener('click', onExportClick));
+  }
+
+  if (registerFormEl) {
+    const submitBtn = registerFormEl.querySelector('button[type="submit"]');
+    const onRegSubmit = async (event) => {
+      event.preventDefault();
+      const projectId = String(regProjectIdEl ? regProjectIdEl.value : '').trim();
+      const name = String(regNameEl ? regNameEl.value : '').trim();
+      const kind = String(regKindEl ? regKindEl.value : 'sheet').trim() || 'sheet';
+      const sheetId = String(regSheetIdEl ? regSheetIdEl.value : '').trim();
+      const folderId = String(regFolderIdEl ? regFolderIdEl.value : '').trim();
+      const allowedActions = String(regActionsEl ? regActionsEl.value : 'read,export_snapshot').trim();
+      const status = String(regStatusEl ? regStatusEl.value : 'active').trim() || 'active';
+      const note = String(regNoteEl ? regNoteEl.value : '').trim();
+
+      if (!projectId) {
+        setStatus('Hata: project_id zorunludur.', 'error');
+        return;
+      }
+
+      setStatus(`Proje kaydediliyor (${projectId})…`, 'info');
+      await withBusy(submitBtn, async () => {
+        try {
+          const data = await registerProject({
+            webAppUrl,
+            projectId,
+            name,
+            kind,
+            sheetId,
+            folderId,
+            allowedActions,
+            status,
+            note
+          });
+          renderProjects(data.projects || []);
+          if (projectSelectEl) projectSelectEl.value = data.project_id;
+          const opLabel = data.operation === 'inserted' ? 'eklendi' : 'güncellendi';
+          setStatus(`Proje ${opLabel}: ${data.project_id} · ${data.project.status}`, 'ok');
+        } catch (err) {
+          setStatus(`Hata: ${err.message}`, 'error');
+        }
+      });
+    };
+    registerFormEl.addEventListener('submit', onRegSubmit);
+    cleanups.push(() => registerFormEl.removeEventListener('submit', onRegSubmit));
+  }
+
+  refreshProjects(false);
+
+  return {
+    refreshProjects,
     destroy() {
       while (cleanups.length > 0) {
         cleanups.pop()();
