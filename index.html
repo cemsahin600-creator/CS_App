@@ -4,32 +4,45 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#181c24" />
-  <title>CS. · 18:30 Kartı</title>
+  <title>CS. · JARVIS</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./cs-logo.svg" />
   <link rel="apple-touch-icon" href="./cs-logo.svg" />
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; padding: 20px; font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #eef1f6; }
-    .cs-shell { max-width: 560px; display: grid; gap: 12px; }
-    .cs-card { padding: 16px; border-radius: 12px; background: #181c24; border: 1px solid #2b3240; display: grid; gap: 12px; }
+    .cs-shell { max-width: 580px; margin: 0 auto; display: grid; gap: 12px; }
+    .cs-card { padding: 16px; border-radius: 12px; background: #181c24; border: 1px solid #2b3240; display: grid; gap: 10px; }
     .cs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .cs-brand { display: flex; align-items: center; gap: 10px; }
     .cs-logo { width: 28px; height: 28px; display: block; }
     .cs-controls { display: flex; align-items: center; gap: 8px; }
-    .cs-select, .cs-input { padding: 6px 10px; border-radius: 8px; border: 1px solid #3d475c; background: #222834; color: #eef1f6; font-size: 13px; }
+    .cs-select, .cs-input, .cs-textarea { padding: 6px 10px; border-radius: 8px; border: 1px solid #3d475c; background: #222834; color: #eef1f6; font-size: 13px; font-family: inherit; }
+    .cs-textarea { width: 100%; min-height: 70px; resize: vertical; line-height: 1.45; padding: 10px 12px; }
     .cs-badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #3a2d13; color: #ffd37a; }
     .cs-line { margin: 0; line-height: 1.5; }
+    .cs-briefing-line { margin: 0; font-size: 12px; line-height: 1.4; color: #8ea8c7; }
     .cs-btn { justify-self: start; padding: 8px 14px; border-radius: 8px; border: 1px solid #3d475c; background: #222834; color: #eef1f6; font-size: 13px; cursor: pointer; }
     .cs-btn:hover:not(:disabled) { background: #2a3140; }
     .cs-btn:disabled { opacity: 0.55; cursor: wait; }
     .cs-btn-accent { border-color: #0284c7; background: #0c2b3d; color: #bfefff; }
     .cs-btn-accent:hover:not(:disabled) { background: #123c54; }
+    .cs-jarvis-card { padding: 16px; border-radius: 12px; background: #181c24; border: 1px solid #28415a; display: grid; gap: 10px; }
+    .cs-intent-form { display: grid; gap: 8px; }
+    .cs-intent-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cs-jarvis-response { padding: 12px; border-radius: 10px; background: #131822; border: 1px solid #263448; display: grid; gap: 10px; }
+    .cs-jarvis-response[hidden] { display: none; }
+    .cs-jarvis-commentary { margin: 0; font-size: 13.5px; line-height: 1.5; color: #e5edf8; white-space: pre-wrap; }
+    .cs-jarvis-highlights { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; color: #a9c1dc; }
+    .cs-jarvis-highlights[hidden] { display: none; }
+    .cs-proposal-box { padding: 10px 12px; border-radius: 8px; background: #122130; border: 1px solid #1f4f73; display: grid; gap: 8px; }
+    .cs-proposal-box[hidden] { display: none; }
+    .cs-proposal-title { margin: 0; font-size: 13px; font-weight: 600; color: #9ad8ff; }
     .cs-setup { border-radius: 12px; background: #181c24; border: 1px solid #2b3240; overflow: hidden; }
     .cs-setup-summary { padding: 12px 16px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; list-style-position: inside; color: #d5dbe6; }
     .cs-setup-summary:hover { background: #1e232e; }
-    .cs-setup-body { padding: 0 16px 16px; display: grid; gap: 14px; border-top: 1px solid #2b3240; }
-    .cs-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 14px; }
+    .cs-setup-body { padding: 14px 16px 16px; display: grid; gap: 14px; border-top: 1px solid #2b3240; }
+    .cs-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
     .cs-setup-status { margin: 0; min-height: 18px; font-size: 12.5px; line-height: 1.45; color: #9fb0c8; word-break: break-word; }
     .cs-setup-status[data-kind="ok"] { color: #7ae2a8; }
     .cs-setup-status[data-kind="error"] { color: #ff8f8f; }
@@ -50,15 +63,15 @@
     .cs-subdetails { border-radius: 8px; background: #141820; border: 1px solid #262c38; }
     .cs-subdetails > summary { padding: 9px 12px; font-size: 12.5px; font-weight: 600; color: #c7d0df; cursor: pointer; }
     .cs-subdetails .cs-form { padding: 0 12px 12px; border-top: 1px solid #262c38; }
-    .cs-cmd-card { padding: 12px 14px; border-radius: 12px; background: #181c24; border: 1px solid #2b3240; display: grid; gap: 8px; }
+    .cs-cmd-card { padding: 12px; border-radius: 10px; background: #141820; border: 1px solid #262c38; display: grid; gap: 8px; }
     .cs-cmd-form { display: flex; gap: 8px; align-items: center; }
     .cs-cmd-form .cs-input { flex: 1 1 auto; min-width: 0; padding: 8px 10px; }
     .cs-cmd-hint { margin: 0; font-size: 11.5px; color: #7f91ab; }
     .cs-preview-box { padding: 10px 12px; border-radius: 8px; background: #122130; border: 1px solid #1f4f73; display: grid; gap: 8px; }
     .cs-preview-box[hidden] { display: none; }
     .cs-preview-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: #d5efff; word-break: break-word; }
-    .cs-preview-actions { display: flex; gap: 8px; }
-    .cs-recent-card { padding: 10px 14px; border-radius: 12px; background: #141820; border: 1px solid #262c38; display: grid; gap: 8px; }
+    .cs-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .cs-recent-card { padding: 10px 12px; border-radius: 10px; background: #141820; border: 1px solid #262c38; display: grid; gap: 8px; }
     .cs-recent-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .cs-btn-sm { padding: 4px 10px; font-size: 11.5px; border-radius: 6px; }
     .cs-recent-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
@@ -77,7 +90,7 @@
       <div class="cs-head">
         <div class="cs-brand">
           <img src="./cs-logo.svg" alt="CS." class="cs-logo" />
-          <strong>CS. · 18:30 Özeti</strong>
+          <strong>CS. · JARVIS</strong>
         </div>
         <div class="cs-controls">
           <select id="cs-rule-select" class="cs-select" aria-label="Kural seç">
@@ -88,42 +101,75 @@
         </div>
       </div>
       <p id="cs-1830-line" class="cs-line">Yükleniyor…</p>
+      <p id="cs-briefing-text" class="cs-briefing-line">Güncel brifing alınıyor…</p>
       <button id="cs-undo-btn" class="cs-btn" type="button" data-rule-id="R-001">Geri Al</button>
     </section>
 
-    <section id="cs-command-card" class="cs-cmd-card" aria-label="Hızlı Komut ve Önizleme">
-      <form id="cs-cmd-form" class="cs-cmd-form">
-        <input
-          id="cs-cmd-input"
-          class="cs-input"
-          type="text"
-          placeholder="Örn: ödeme Elektrik 450 KK kat:Fatura | özet R-001 | proje özet"
-          aria-label="Hızlı komut"
-        />
-        <button id="cs-cmd-preview-btn" class="cs-btn cs-btn-accent" type="submit">Önizle</button>
+    <section id="cs-jarvis-card" class="cs-jarvis-card" aria-label="JARVIS Niyet Kutusu ve Onay">
+      <form id="cs-intent-form" class="cs-intent-form">
+        <label class="cs-field" for="cs-intent-input">
+          Ne yapalım veya neyi yorumlayalım?
+          <textarea
+            id="cs-intent-input"
+            class="cs-textarea"
+            placeholder="Örn: Güncel bütçe durumumu özetle | Elektrik faturası 650 TL KK olarak ekle | R-001 için 18:30 özetini çalıştır"
+            aria-label="Niyet veya soru"
+          ></textarea>
+        </label>
+        <div class="cs-intent-actions">
+          <button id="cs-intent-submit-btn" class="cs-btn cs-btn-accent" type="submit">Gönder</button>
+          <button id="cs-briefing-btn" class="cs-btn" type="button">Brifing</button>
+        </div>
       </form>
-      <p class="cs-cmd-hint">Komutlar: <code>ödeme …</code> · <code>kural R-003 auto 2/2</code> · <code>özet R-001</code> · <code>temizle R-002</code> · <code>snapshot csv</code> · <code>proje özet</code></p>
-      <p id="cs-cmd-status" class="cs-setup-status" role="status" aria-live="polite"></p>
-      <div id="cs-cmd-preview" class="cs-preview-box" hidden>
-        <p id="cs-cmd-preview-text" class="cs-preview-text"></p>
-        <div class="cs-preview-actions">
-          <button id="cs-cmd-confirm-btn" class="cs-btn cs-btn-accent" type="button">Onayla</button>
-          <button id="cs-cmd-cancel-btn" class="cs-btn" type="button">İptal</button>
+      <p id="cs-jarvis-status" class="cs-setup-status" role="status" aria-live="polite"></p>
+      <div id="cs-jarvis-response" class="cs-jarvis-response" hidden>
+        <p id="cs-jarvis-commentary" class="cs-jarvis-commentary"></p>
+        <ul id="cs-jarvis-highlights" class="cs-jarvis-highlights" hidden></ul>
+        <div id="cs-jarvis-proposal" class="cs-proposal-box" hidden>
+          <p id="cs-jarvis-proposal-title" class="cs-proposal-title"></p>
+          <p id="cs-jarvis-proposal-preview" class="cs-preview-text"></p>
+          <div class="cs-preview-actions">
+            <button id="cs-jarvis-confirm-btn" class="cs-btn cs-btn-accent" type="button">Onayla ve Uygula</button>
+            <button id="cs-jarvis-cancel-btn" class="cs-btn" type="button">Vazgeç</button>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="cs-recent-card" class="cs-recent-card" aria-label="Son Çıktılar">
-      <div class="cs-recent-bar">
-        <p class="cs-form-title">Son Çıktılar</p>
-        <button id="cs-recent-clear-btn" class="cs-btn cs-btn-sm" type="button">Temizle</button>
-      </div>
-      <ul id="cs-recent-list" class="cs-recent-list"></ul>
-    </section>
-
     <details id="cs-setup-panel" class="cs-setup">
-      <summary class="cs-setup-summary">Başlangıç İşlemleri</summary>
+      <summary class="cs-setup-summary">Gelişmiş Konsol</summary>
       <div class="cs-setup-body">
+        <section id="cs-command-card" class="cs-cmd-card" aria-label="Hızlı Komut ve Önizleme">
+          <p class="cs-form-title">Hızlı Komut &amp; Önizleme</p>
+          <form id="cs-cmd-form" class="cs-cmd-form">
+            <input
+              id="cs-cmd-input"
+              class="cs-input"
+              type="text"
+              placeholder="Örn: ödeme Elektrik 450 KK kat:Fatura | özet R-001 | proje özet"
+              aria-label="Hızlı komut"
+            />
+            <button id="cs-cmd-preview-btn" class="cs-btn cs-btn-accent" type="submit">Önizle</button>
+          </form>
+          <p class="cs-cmd-hint">Komutlar: <code>ödeme …</code> · <code>kural R-003 auto 2/2</code> · <code>özet R-001</code> · <code>temizle R-002</code> · <code>snapshot csv</code> · <code>proje özet</code></p>
+          <p id="cs-cmd-status" class="cs-setup-status" role="status" aria-live="polite"></p>
+          <div id="cs-cmd-preview" class="cs-preview-box" hidden>
+            <p id="cs-cmd-preview-text" class="cs-preview-text"></p>
+            <div class="cs-preview-actions">
+              <button id="cs-cmd-confirm-btn" class="cs-btn cs-btn-accent" type="button">Onayla</button>
+              <button id="cs-cmd-cancel-btn" class="cs-btn" type="button">İptal</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="cs-recent-card" class="cs-recent-card" aria-label="Son Çıktılar">
+          <div class="cs-recent-bar">
+            <p class="cs-form-title">Son Çıktılar</p>
+            <button id="cs-recent-clear-btn" class="cs-btn cs-btn-sm" type="button">Temizle</button>
+          </div>
+          <ul id="cs-recent-list" class="cs-recent-list"></ul>
+        </section>
+
         <div class="cs-actions">
           <button id="cs-run-summary-btn" class="cs-btn" type="button">Şimdi 18:30 Özeti Al</button>
           <button id="cs-reset-test-btn" class="cs-btn" type="button">Test Temizle &amp; Aktifleştir</button>
@@ -305,7 +351,8 @@
       initCsSetupPanel,
       initCsProjectsBridge,
       createRecentOutputsStore,
-      initCsCommandBar
+      initCsCommandBar,
+      initCsJarvisConsole
     } from './cs-1830-card.js';
     const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwL4MqQVVxE0Hb2DwbzKGSub4lHZVEquRJrAbFqUss5nSJh0tqnMMrNCNLhzmd8fok8fA/exec';
     const selectEl = document.getElementById('cs-rule-select');
@@ -397,6 +444,30 @@
       statusEl: document.getElementById('cs-cmd-status')
     });
 
+    const csJarvis = initCsJarvisConsole({
+      webAppUrl: WEB_APP_URL,
+      getRuleId: () => selectEl.value,
+      getProjectId: () => (projectSelectEl && projectSelectEl.value) || 'butce-2027',
+      selectEl,
+      onRefreshCard: () => csCard.refresh(),
+      onRefreshProjects: (announce) => csBridge.refreshProjects(announce),
+      onLogOutput: (entry) => recentOutputs.push(entry),
+      formEl: document.getElementById('cs-intent-form'),
+      inputEl: document.getElementById('cs-intent-input'),
+      submitBtnEl: document.getElementById('cs-intent-submit-btn'),
+      briefingBtnEl: document.getElementById('cs-briefing-btn'),
+      briefingTextEl: document.getElementById('cs-briefing-text'),
+      statusEl: document.getElementById('cs-jarvis-status'),
+      responseCardEl: document.getElementById('cs-jarvis-response'),
+      commentaryEl: document.getElementById('cs-jarvis-commentary'),
+      highlightsEl: document.getElementById('cs-jarvis-highlights'),
+      proposalBoxEl: document.getElementById('cs-jarvis-proposal'),
+      proposalTitleEl: document.getElementById('cs-jarvis-proposal-title'),
+      proposalPreviewEl: document.getElementById('cs-jarvis-proposal-preview'),
+      confirmBtnEl: document.getElementById('cs-jarvis-confirm-btn'),
+      cancelBtnEl: document.getElementById('cs-jarvis-cancel-btn')
+    });
+
     selectEl.addEventListener('change', () => {
       csCard.destroy();
       cardEl.textContent = 'Yükleniyor…';
@@ -410,6 +481,7 @@
         ruleId: selectEl.value,
         onLogOutput: (entry) => recentOutputs.push(entry)
       });
+      csJarvis.refreshBriefing(false);
     });
 
     window.addEventListener('pagehide', () => {
@@ -417,6 +489,7 @@
       csSetup.destroy();
       csBridge.destroy();
       csCmdBar.destroy();
+      csJarvis.destroy();
       recentOutputs.destroy();
     }, { once: true });
 

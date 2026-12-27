@@ -402,6 +402,410 @@ export function createRecentOutputsStore({
   };
 }
 
+function formatDryRunPreview_(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (data.action === 'append_payment') {
+    const p = data.payment || {};
+    return `ÖDEME ÖNİZLEME (satır ${data.target_row}): ${p.odeme_id} · ${p.ay} (${p.ay_no}) · ${p.grup} · ${p.kategori} · ${p.durum_kodu} · ${p.odeme_kalemi} · ₺${p.planlanan_tutar} · Tarih: ${p.son_odeme_tarihi_display}`;
+  }
+  if (data.action === 'upsert_rule') {
+    const r = data.rule || {};
+    const op = data.operation === 'inserted' ? 'YENİ' : 'GÜNCELLE';
+    return `KURAL ÖNİZLEME (${op}): ${r.rule_id} · ${r.title || r.rule_id} · ${r.mode} · ${r.verify}`;
+  }
+  if (data.action === 'run_summary') {
+    const s = data.summary || {};
+    return `18:30 ÖZET ÖNİZLEME: ${s.summary_line || s.rule_id} (${s.mode} · ${s.verify})`;
+  }
+  if (data.action === 'reset_rule_test') {
+    return `TEMİZLEME ÖNİZLEME: ${data.rule_id} · Silinecek test satırı: ${data.would_delete_rows} · Sonuç: auto · 2/2`;
+  }
+  if (data.action === 'export_snapshot') {
+    const count = data.stats && data.stats.row_count != null ? data.stats.row_count : '-';
+    return `SNAPSHOT ÖNİZLEME: ${data.file_name} → ${data.folder_name} (${count} satır · ${String(data.format || 'json').toUpperCase()})`;
+  }
+  if (data.action === 'undo') {
+    const s = data.summary || {};
+    return `GERİ AL ÖNİZLEME: ${s.summary_line || data.rule_id} (${s.mode || 'snoozed'} · ${s.verify || '0/2'})`;
+  }
+  return JSON.stringify(data);
+}
+
+export async function loadCsBriefing({ webAppUrl, ruleId = 'R-001', projectId = 'butce-2027' }) {
+  const url = new URL(webAppUrl);
+  url.searchParams.set('action', 'briefing');
+  url.searchParams.set('rule_id', String(ruleId || 'R-001').trim() || 'R-001');
+  url.searchParams.set('project_id', String(projectId || 'butce-2027').trim() || 'butce-2027');
+  const res = await fetch(url.toString(), { method: 'GET', cache: 'no-store' });
+  const data = await parseJsonResponseSafe_(res);
+  if (!data.ok) {
+    const err = new Error(data.error || 'briefing_load_failed');
+    err.code = data.error || 'briefing_load_failed';
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export async function askCs({ webAppUrl, query, ruleId = 'R-001', projectId = 'butce-2027' }) {
+  const body = {
+    action: 'ask_cs',
+    query: String(query || '').trim(),
+    rule_id: String(ruleId || 'R-001').trim() || 'R-001',
+    project_id: String(projectId || 'butce-2027').trim() || 'butce-2027',
+    source_ts: new Date().toISOString()
+  };
+  const res = await fetch(webAppUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body)
+  });
+  const data = await parseJsonResponseSafe_(res);
+  if (!data.ok) {
+    const err = new Error(data.error || 'ask_cs_failed');
+    err.code = data.error || 'ask_cs_failed';
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export async function confirmProposedAction({
+  webAppUrl,
+  proposedAction,
+  ruleId = 'R-001',
+  projectId = 'butce-2027',
+  dryRun = false
+}) {
+  const body = {
+    action: 'confirm_proposed_action',
+    proposed_action: proposedAction,
+    rule_id: String(ruleId || 'R-001').trim() || 'R-001',
+    project_id: String(projectId || 'butce-2027').trim() || 'butce-2027',
+    dry_run: Boolean(dryRun),
+    source_ts: new Date().toISOString()
+  };
+  const res = await fetch(webAppUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body)
+  });
+  const data = await parseJsonResponseSafe_(res);
+  if (!data.ok) {
+    const err = new Error(data.error || 'confirm_failed');
+    err.code = data.error || 'confirm_failed';
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export function initCsJarvisConsole({
+  webAppUrl,
+  getRuleId,
+  getProjectId,
+  selectEl,
+  onRefreshCard,
+  onRefreshProjects,
+  onLogOutput,
+  formEl,
+  inputEl,
+  submitBtnEl,
+  briefingBtnEl,
+  briefingTextEl,
+  statusEl,
+  responseCardEl,
+  commentaryEl,
+  highlightsEl,
+  proposalBoxEl,
+  proposalTitleEl,
+  proposalPreviewEl,
+  confirmBtnEl,
+  cancelBtnEl
+}) {
+  const cleanups = [];
+  let destroyed = false;
+  let pendingProposal = null;
+
+  const setStatus = (text, kind = 'info') => {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.dataset.kind = kind;
+  };
+
+  const withBusy = async (btns, fn) => {
+    const list = (Array.isArray(btns) ? btns : [btns]).filter(Boolean);
+    for (const b of list) b.disabled = true;
+    try {
+      return await fn();
+    } finally {
+      for (const b of list) b.disabled = false;
+    }
+  };
+
+  const logOutput = (entry) => {
+    if (typeof onLogOutput === 'function') onLogOutput(entry);
+  };
+
+  const renderBriefingLine = (briefing) => {
+    if (!briefingTextEl || !briefing) return;
+    briefingTextEl.textContent = briefing.headline || `${briefing.today_display || ''} · Brifing hazır.`;
+  };
+
+  const clearProposal = () => {
+    pendingProposal = null;
+    if (proposalBoxEl) proposalBoxEl.hidden = true;
+    if (proposalTitleEl) proposalTitleEl.textContent = '';
+    if (proposalPreviewEl) proposalPreviewEl.textContent = '';
+  };
+
+  const renderResponse = ({ commentary = '', highlights = [], proposal = null }) => {
+    if (responseCardEl) responseCardEl.hidden = false;
+    if (commentaryEl) commentaryEl.textContent = commentary;
+    if (highlightsEl) {
+      highlightsEl.textContent = '';
+      if (Array.isArray(highlights) && highlights.length > 0) {
+        highlightsEl.hidden = false;
+        for (const item of highlights) {
+          const li = document.createElement('li');
+          li.textContent = String(item);
+          highlightsEl.appendChild(li);
+        }
+      } else {
+        highlightsEl.hidden = true;
+      }
+    }
+    if (proposal && proposal.action) {
+      pendingProposal = proposal;
+      if (proposalTitleEl) {
+        proposalTitleEl.textContent = `${proposal.label || proposal.action}: ${proposal.summary || ''}`.trim();
+      }
+      if (proposalPreviewEl) {
+        proposalPreviewEl.textContent = proposal.preview
+          ? formatDryRunPreview_(proposal.preview)
+          : JSON.stringify(proposal.params || {});
+      }
+      if (proposalBoxEl) proposalBoxEl.hidden = false;
+    } else {
+      clearProposal();
+    }
+  };
+
+  const refreshBriefing = async (announce = false) => {
+    if (destroyed) return null;
+    const ruleId = (typeof getRuleId === 'function' ? getRuleId() : 'R-001') || 'R-001';
+    const projectId = (typeof getProjectId === 'function' ? getProjectId() : 'butce-2027') || 'butce-2027';
+    if (announce) setStatus('Güncel brifing alınıyor…', 'info');
+    try {
+      const data = await loadCsBriefing({ webAppUrl, ruleId, projectId });
+      if (destroyed) return null;
+      const briefing = data && data.briefing;
+      if (!briefing) {
+        if (briefingTextEl && !briefingTextEl.textContent) {
+          briefingTextEl.textContent = 'Brifing için yeni Code.gs dağıtımı gerekli.';
+        }
+        if (announce) {
+          setStatus('Güncel Code.gs dağıtımı algılanamadı (briefing yanıtı yok).', 'error');
+        }
+        return null;
+      }
+      renderBriefingLine(briefing);
+      if (announce) {
+        const projLines = (briefing.project_summaries || []).map((ps) => (
+          ps.ok === false ? `${ps.name || ps.project_id}: Hata (${ps.error})` : `${ps.name}: ${ps.headline}`
+        ));
+        renderResponse({
+          commentary: briefing.headline || 'Güncel brifing yüklendi.',
+          highlights: projLines,
+          proposal: null
+        });
+        setStatus('Brifing güncellendi (salt-okunur).', 'ok');
+        logOutput({ tag: 'Brifing', text: briefing.headline || 'Brifing alındı', kind: 'read' });
+      }
+      return briefing;
+    } catch (err) {
+      if (announce) {
+        setStatus(`Hata: ${err.message}`, 'error');
+      } else if (briefingTextEl) {
+        briefingTextEl.textContent = 'Brifing bekleniyor…';
+      }
+      return null;
+    }
+  };
+
+  if (formEl) {
+    const onSubmit = async (event) => {
+      event.preventDefault();
+      const query = String(inputEl ? inputEl.value : '').trim();
+      if (!query) {
+        setStatus('Önce bir soru veya niyet yazın.', 'error');
+        return;
+      }
+      const ruleId = (typeof getRuleId === 'function' ? getRuleId() : 'R-001') || 'R-001';
+      const projectId = (typeof getProjectId === 'function' ? getProjectId() : 'butce-2027') || 'butce-2027';
+      clearProposal();
+      setStatus('JARVIS güncel veriyi değerlendiriyor…', 'info');
+
+      await withBusy([submitBtnEl, briefingBtnEl], async () => {
+        try {
+          const data = await askCs({ webAppUrl, query, ruleId, projectId });
+          if (data.briefing) renderBriefingLine(data.briefing);
+          renderResponse({
+            commentary: data.commentary || 'Tamamlandı.',
+            highlights: data.briefing_highlights || [],
+            proposal: data.proposed_action || null
+          });
+          if (data.proposed_action) {
+            setStatus('Yorum ve işlem önerisi hazır. Yazmak için Onayla ve Uygula düğmesine basın.', 'info');
+          } else {
+            setStatus('Yorum hazır (yazma işlemi önerilmedi).', 'ok');
+          }
+          logOutput({
+            tag: 'JARVIS',
+            text: (data.commentary || query).slice(0, 180),
+            kind: data.proposed_action ? 'info' : 'read'
+          });
+        } catch (err) {
+          const errData = err && err.data;
+          if (errData && errData.briefing) {
+            renderBriefingLine(errData.briefing);
+          }
+          if (err && err.code === 'gemini_api_key_missing') {
+            const msg = 'GEMINI_API_KEY tanımlı değil. Apps Script > Proje Ayarları > Komut dosyası özellikleri altına GEMINI_API_KEY ekleyin.';
+            setStatus(msg, 'error');
+            renderResponse({
+              commentary: msg,
+              highlights: errData && errData.briefing && errData.briefing.headline ? [errData.briefing.headline] : [],
+              proposal: null
+            });
+          } else {
+            setStatus(`Hata: ${err.message}`, 'error');
+          }
+        }
+      });
+    };
+    formEl.addEventListener('submit', onSubmit);
+    cleanups.push(() => formEl.removeEventListener('submit', onSubmit));
+  }
+
+  if (briefingBtnEl) {
+    const onBriefingClick = async () => {
+      clearProposal();
+      await withBusy([briefingBtnEl, submitBtnEl], async () => {
+        await refreshBriefing(true);
+      });
+    };
+    briefingBtnEl.addEventListener('click', onBriefingClick);
+    cleanups.push(() => briefingBtnEl.removeEventListener('click', onBriefingClick));
+  }
+
+  if (cancelBtnEl) {
+    const onCancel = () => {
+      clearProposal();
+      setStatus('Önerilen işlem iptal edildi (yazma yapılmadı).', 'info');
+    };
+    cancelBtnEl.addEventListener('click', onCancel);
+    cleanups.push(() => cancelBtnEl.removeEventListener('click', onCancel));
+  }
+
+  if (confirmBtnEl) {
+    const onConfirm = async () => {
+      if (!pendingProposal) return;
+      const toExecute = pendingProposal;
+      const ruleId = (typeof getRuleId === 'function' ? getRuleId() : 'R-001') || 'R-001';
+      const projectId = (typeof getProjectId === 'function' ? getProjectId() : 'butce-2027') || 'butce-2027';
+      setStatus('Onaylanan işlem uygulanıyor…', 'info');
+
+      await withBusy([confirmBtnEl, cancelBtnEl, submitBtnEl], async () => {
+        try {
+          const data = await confirmProposedAction({
+            webAppUrl,
+            proposedAction: {
+              action: toExecute.action,
+              label: toExecute.label,
+              summary: toExecute.summary,
+              params: toExecute.params
+            },
+            ruleId,
+            projectId,
+            dryRun: false
+          });
+          clearProposal();
+          if (inputEl) inputEl.value = '';
+          const res = data.result || {};
+          let summaryText = `${data.label || data.executed_action} uygulandı.`;
+          let linkUrl = '';
+          let linkLabel = '';
+
+          if (res.action === 'append_payment') {
+            const p = res.payment || {};
+            summaryText = `Ödeme eklendi: ${p.odeme_id} · ${p.odeme_kalemi} · ₺${p.planlanan_tutar} (satır ${res.row_index})`;
+          } else if (res.action === 'upsert_rule') {
+            syncRuleSelectOptions(selectEl, res.rules || []);
+            const r = res.rule || {};
+            summaryText = `Kural kaydedildi: ${r.rule_id} · ${r.mode} · ${r.verify}`;
+            if (typeof onRefreshCard === 'function') await onRefreshCard();
+          } else if (res.action === 'run_summary') {
+            const s = res.summary || {};
+            summaryText = s.summary_line || `${s.rule_id || ruleId} özeti mühürlendi.`;
+            if (typeof onRefreshCard === 'function') await onRefreshCard();
+          } else if (res.action === 'reset_rule_test') {
+            summaryText = `Temizlendi: ${res.rule_id} · auto · 2/2 (silinen: ${res.deleted_rows || 0})`;
+            if (typeof onRefreshCard === 'function') await onRefreshCard();
+          } else if (res.action === 'undo') {
+            const s = res.summary || {};
+            summaryText = s.summary_line || `${res.rule_id} geri alındı (Soğumada · 0/2).`;
+            if (typeof onRefreshCard === 'function') await onRefreshCard();
+          } else if (res.action === 'export_snapshot') {
+            const count = res.stats && res.stats.row_count != null ? res.stats.row_count : '-';
+            summaryText = `Snapshot oluşturuldu: ${res.file_name} (${res.folder_name} · ${count} satır)`;
+            linkUrl = res.file_url || '';
+            linkLabel = "Drive'da aç";
+          }
+
+          if (data.briefing) {
+            renderBriefingLine(data.briefing);
+          } else {
+            await refreshBriefing(false);
+          }
+          if (typeof onRefreshProjects === 'function' && res.action === 'register_project') {
+            await onRefreshProjects(false);
+          }
+          renderResponse({
+            commentary: summaryText,
+            highlights: [],
+            proposal: null
+          });
+          setStatus(summaryText, 'ok');
+          logOutput({
+            tag: data.label || data.executed_action || 'JARVIS',
+            text: summaryText,
+            url: linkUrl,
+            urlLabel: linkLabel,
+            kind: 'ok'
+          });
+        } catch (err) {
+          setStatus(`Hata: ${err.message}`, 'error');
+        }
+      });
+    };
+    confirmBtnEl.addEventListener('click', onConfirm);
+    cleanups.push(() => confirmBtnEl.removeEventListener('click', onConfirm));
+  }
+
+  refreshBriefing(false);
+
+  return {
+    refreshBriefing,
+    destroy() {
+      destroyed = true;
+      while (cleanups.length > 0) {
+        cleanups.pop()();
+      }
+    }
+  };
+}
+
 export function initCsCommandBar({
   webAppUrl,
   getRuleId,
@@ -443,29 +847,7 @@ export function initCsCommandBar({
     }
   };
 
-  const formatDryRunPreview = (data) => {
-    if (data.action === 'append_payment') {
-      const p = data.payment || {};
-      return `ÖDEME ÖNİZLEME (satır ${data.target_row}): ${p.odeme_id} · ${p.ay} (${p.ay_no}) · ${p.grup} · ${p.kategori} · ${p.durum_kodu} · ${p.odeme_kalemi} · ₺${p.planlanan_tutar} · Tarih: ${p.son_odeme_tarihi_display}`;
-    }
-    if (data.action === 'upsert_rule') {
-      const r = data.rule || {};
-      const op = data.operation === 'inserted' ? 'YENİ' : 'GÜNCELLE';
-      return `KURAL ÖNİZLEME (${op}): ${r.rule_id} · ${r.title || r.rule_id} · ${r.mode} · ${r.verify}`;
-    }
-    if (data.action === 'run_summary') {
-      const s = data.summary || {};
-      return `18:30 ÖZET ÖNİZLEME: ${s.summary_line || s.rule_id} (${s.mode} · ${s.verify})`;
-    }
-    if (data.action === 'reset_rule_test') {
-      return `TEMİZLEME ÖNİZLEME: ${data.rule_id} · Silinecek test satırı: ${data.would_delete_rows} · Sonuç: auto · 2/2`;
-    }
-    if (data.action === 'export_snapshot') {
-      const count = data.stats && data.stats.row_count != null ? data.stats.row_count : '-';
-      return `SNAPSHOT ÖNİZLEME: ${data.file_name} → ${data.folder_name} (${count} satır · ${String(data.format || 'json').toUpperCase()})`;
-    }
-    return JSON.stringify(data);
-  };
+  const formatDryRunPreview = (data) => formatDryRunPreview_(data);
 
   const logOutput = (entry) => {
     if (typeof onLogOutput === 'function') onLogOutput(entry);
