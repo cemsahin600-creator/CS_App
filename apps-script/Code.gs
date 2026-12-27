@@ -23,6 +23,18 @@ const TR_MONTHS = [
   'Aralık'
 ];
 
+const GEMINI_API_KEY_PROP = 'GEMINI_API_KEY';
+const GEMINI_MODEL_PROP = 'GEMINI_MODEL';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const ALLOWED_PROPOSED_ACTIONS = [
+  'append_payment',
+  'upsert_rule',
+  'run_summary',
+  'reset_rule_test',
+  'export_snapshot',
+  'undo'
+];
+
 const RULES_HEADERS = [
   'rule_id',
   'title',
@@ -772,6 +784,17 @@ function doGet(e) {
     const action = String((e && e.parameter && e.parameter.action) || '').trim().toLowerCase();
     const { rulesSheet, summarySheet, projectsSheet } = getSheetsForRead_();
 
+    if (action === 'briefing') {
+      const ruleId = String((e && e.parameter && e.parameter.rule_id) || 'R-001').trim() || 'R-001';
+      const projectId = String((e && e.parameter && e.parameter.project_id) || DEFAULT_BUDGET_PROJECT.project_id).trim()
+        || DEFAULT_BUDGET_PROJECT.project_id;
+      return jsonResponse_({
+        ok: true,
+        action: 'briefing',
+        briefing: buildCsBriefing_(ruleId, projectId)
+      });
+    }
+
     if (action === 'projects') {
       return jsonResponse_({
         ok: true,
@@ -1460,6 +1483,591 @@ function handleExportSnapshot_(payload) {
   });
 }
 
+function getGeminiConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = String(props.getProperty(GEMINI_API_KEY_PROP) || '').trim();
+  const model = String(props.getProperty(GEMINI_MODEL_PROP) || '').trim() || DEFAULT_GEMINI_MODEL;
+  return { apiKey, model };
+}
+
+function parseHandlerResponse_(textOutput) {
+  try {
+    return JSON.parse(textOutput.getContent());
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'handler_response_parse_error: ' + (err && err.message ? err.message : String(err))
+    };
+  }
+}
+
+function buildCsBriefing_(activeRuleId, activeProjectId) {
+  const targetRuleId = String(activeRuleId || 'R-001').trim() || 'R-001';
+  const targetProjectId = String(activeProjectId || DEFAULT_BUDGET_PROJECT.project_id).trim()
+    || DEFAULT_BUDGET_PROJECT.project_id;
+
+  const { rulesSheet, summarySheet, projectsSheet } = getSheetsForRead_();
+  const now = new Date();
+  const todayIso = todayIsoDate_(now);
+  const todayDisplay = Utilities.formatDate(now, APP_TIMEZONE, 'dd.MM.yyyy');
+
+  const rules = listAllRules_(rulesSheet);
+  const latestSummaries = [];
+  const maxRules = Math.min(rules.length, 12);
+  for (let i = 0; i < maxRules; i += 1) {
+    const r = rules[i];
+    const latest = findLatestSummaryRow_(summarySheet, r.rule_id);
+    latestSummaries.push({
+      rule_id: r.rule_id,
+      title: r.title,
+      mode: r.mode,
+      verify: r.verify,
+      day_date: latest ? latest.day_date : '',
+      summary_line: latest ? latest.summary_line : ''
+    });
+  }
+
+  const activeRule = findRuleRow_(rulesSheet, targetRuleId);
+  const activeLatest = findLatestSummaryRow_(summarySheet, targetRuleId);
+  const activeSummary = (activeRule || activeLatest)
+    ? {
+      rule_id: (activeLatest && activeLatest.rule_id) || (activeRule && activeRule.rule_id) || targetRuleId,
+      day_date: activeLatest ? activeLatest.day_date : '',
+      summary_line: activeLatest ? activeLatest.summary_line : '',
+      note: activeLatest ? activeLatest.note : (activeRule ? activeRule.note : ''),
+      mode: activeRule ? activeRule.mode : 'auto',
+      verify: activeRule ? (activeRule.verify || '2/2') : '2/2'
+    }
+    : null;
+
+  const allProjectsRaw = listAllProjects_(projectsSheet);
+  const projects = allProjectsRaw.map((p) => ({
+    project_id: p.project_id,
+    name: p.name,
+    kind: p.kind,
+    allowed_actions: p.allowed_actions,
+    status: p.status,
+    note: p.note
+  }));
+
+  const projectSummaries = [];
+  for (let j = 0; j < allProjectsRaw.length; j += 1) {
+    const proj = allProjectsRaw[j];
+    if (proj.status !== 'active') continue;
+    if (parseAllowedActions_(proj.allowed_actions).indexOf('read') === -1) continue;
+    try {
+      const s = buildProjectReadOnlySummary_(proj);
+      projectSummaries.push({
+        project_id: s.project_id,
+        name: s.name,
+        kind: s.kind,
+        status: s.status,
+        read_only: s.read_only,
+        allowed_actions: s.allowed_actions,
+        headline: s.headline,
+        row_count: s.row_count,
+        paid_count: s.paid_count != null ? s.paid_count : undefined,
+        unpaid_count: s.unpaid_count != null ? s.unpaid_count : undefined,
+        planned_total: s.planned_total != null ? s.planned_total : undefined,
+        paid_total: s.paid_total != null ? s.paid_total : undefined,
+        remaining_total: s.remaining_total != null ? s.remaining_total : undefined,
+        next_unpaid: s.next_unpaid || []
+      });
+    } catch (projErr) {
+      projectSummaries.push({
+        project_id: proj.project_id,
+        name: proj.name,
+        status: proj.status,
+        ok: false,
+        error: projErr && projErr.message ? projErr.message : String(projErr)
+      });
+    }
+  }
+
+  const parts = [`${todayDisplay}`];
+  if (activeSummary) {
+    parts.push(`${activeSummary.rule_id}: ${activeSummary.mode} · ${activeSummary.verify}`);
+  } else {
+    parts.push(`${targetRuleId}: kayıt yok`);
+  }
+  const primaryProjectSummary = projectSummaries.find((ps) => ps.project_id === targetProjectId && ps.ok !== false)
+    || projectSummaries.find((ps) => ps.ok !== false);
+  if (primaryProjectSummary && primaryProjectSummary.headline) {
+    parts.push(`${primaryProjectSummary.name}: ${primaryProjectSummary.headline}`);
+  }
+
+  return {
+    today_iso: todayIso,
+    today_display: todayDisplay,
+    timezone: APP_TIMEZONE,
+    active_rule_id: targetRuleId,
+    active_project_id: targetProjectId,
+    headline: parts.join(' | '),
+    active_summary: activeSummary,
+    rules,
+    latest_summaries: latestSummaries,
+    projects,
+    project_summaries: projectSummaries,
+    generated_at: nowIsoTs_(now)
+  };
+}
+
+function handleUndo_(payload, sourceTs) {
+  const ruleId = String((payload && payload.rule_id) || 'R-001').trim() || 'R-001';
+  const effectiveNote = String((payload && payload.note) || ('undo:' + sourceTs)).trim();
+  const dayDate = todayIsoDate_();
+  const dryRun = Boolean(
+    payload && (payload.dry_run === true || String(payload.dry_run || '').toLowerCase() === 'true')
+  );
+
+  return withScriptLock_(() => {
+    const { rulesSheet, summarySheet } = ensureSheets_();
+    const rule = findRuleRow_(rulesSheet, ruleId);
+    if (!rule) {
+      return jsonResponse_({ ok: false, error: 'rule_not_found', rule_id: ruleId });
+    }
+
+    const summaryLine = `${dayDate} · ${rule.rule_id} geri alındı (Soğumada · 0/2).`;
+    if (dryRun) {
+      return jsonResponse_({
+        ok: true,
+        action: 'undo',
+        dry_run: true,
+        rule_id: rule.rule_id,
+        summary: {
+          rule_id: rule.rule_id,
+          day_date: dayDate,
+          summary_line: summaryLine,
+          note: effectiveNote,
+          mode: 'snoozed',
+          verify: '0/2'
+        }
+      });
+    }
+
+    const nextUndoCount = rule.undo_count + 1;
+    writeRuleRow_(rulesSheet, rule.rowIndex, [
+      rule.rule_id,
+      rule.title,
+      'snoozed',
+      '0/2',
+      nextUndoCount,
+      rule.last_run_at,
+      sourceTs,
+      effectiveNote
+    ]);
+
+    const rowIndex = appendSummaryRow_(summarySheet, dayDate, rule.rule_id, summaryLine, effectiveNote);
+    SpreadsheetApp.flush();
+
+    return jsonResponse_({
+      ok: true,
+      action: 'undo',
+      rule_id: rule.rule_id,
+      row_index: rowIndex,
+      summary: {
+        rule_id: rule.rule_id,
+        day_date: dayDate,
+        summary_line: summaryLine,
+        note: effectiveNote,
+        mode: 'snoozed',
+        verify: '0/2'
+      }
+    });
+  });
+}
+
+function sanitizeProposedAction_(rawProposal, defaults = {}) {
+  if (!rawProposal || typeof rawProposal !== 'object' || Array.isArray(rawProposal)) {
+    return null;
+  }
+
+  const action = String(rawProposal.action || '').trim().toLowerCase();
+  if (ALLOWED_PROPOSED_ACTIONS.indexOf(action) === -1) {
+    return null;
+  }
+
+  const baseParams = (
+    rawProposal.params &&
+    typeof rawProposal.params === 'object' &&
+    !Array.isArray(rawProposal.params)
+  )
+    ? Object.assign({}, rawProposal.params)
+    : {};
+
+  const skipKeys = { action: true, params: true, summary: true, label: true, preview: true, proposal_id: true, requires_confirmation: true };
+  Object.keys(rawProposal).forEach((key) => {
+    if (!skipKeys[key] && baseParams[key] === undefined) {
+      baseParams[key] = rawProposal[key];
+    }
+  });
+
+  const defaultRuleId = String(defaults.activeRuleId || 'R-001').trim() || 'R-001';
+  const defaultProjectId = String(defaults.activeProjectId || DEFAULT_BUDGET_PROJECT.project_id).trim()
+    || DEFAULT_BUDGET_PROJECT.project_id;
+  const fallbackTodayIso = todayIsoDate_();
+
+  let params = null;
+  let defaultLabel = action;
+  let defaultSummary = '';
+
+  if (action === 'append_payment') {
+    const odemeKalemi = String(baseParams.odeme_kalemi || baseParams.item || '').trim();
+    const rawAmount = baseParams.planlanan_tutar != null && String(baseParams.planlanan_tutar).trim() !== ''
+      ? baseParams.planlanan_tutar
+      : baseParams.tutar;
+    const parsedAmount = parseMoneyAmount_(rawAmount);
+    if (!odemeKalemi || isNaN(parsedAmount) || parsedAmount <= 0) {
+      return null;
+    }
+
+    const rawDate = String(baseParams.tarih || baseParams.son_odeme_tarihi || '').trim();
+    const effectiveDate = rawDate || fallbackTodayIso;
+    let durumKodu = String(baseParams.durum_kodu || 'Y').trim().toUpperCase() || 'Y';
+    if (ALLOWED_PAYMENT_STATUS_CODES.indexOf(durumKodu) === -1) {
+      durumKodu = 'Y';
+    }
+    const projectId = String(baseParams.project_id || defaultProjectId).trim() || defaultProjectId;
+    const grup = String(baseParams.grup || '').trim() || 'DİĞER';
+    const kategori = String(baseParams.kategori || '').trim() || 'Diğer';
+    const aciklama = String(baseParams.aciklama || baseParams.note || '').trim();
+    const odendi = baseParams.odendi === true || String(baseParams.odendi || '').toLowerCase() === 'true';
+
+    params = {
+      project_id: projectId,
+      odeme_kalemi: odemeKalemi,
+      planlanan_tutar: parsedAmount,
+      tutar: parsedAmount,
+      tarih: effectiveDate,
+      grup,
+      kategori,
+      durum_kodu: durumKodu,
+      aciklama,
+      odendi
+    };
+    if (baseParams.odenen_tutar != null && String(baseParams.odenen_tutar).trim() !== '') {
+      params.odenen_tutar = baseParams.odenen_tutar;
+    }
+    defaultLabel = 'Ödeme Ekle';
+    defaultSummary = `${odemeKalemi} · ₺${parsedAmount} (${effectiveDate})`;
+  } else if (action === 'upsert_rule') {
+    const ruleId = String(baseParams.rule_id || '').trim();
+    if (!ruleId) return null;
+    const mode = String(baseParams.mode || 'auto').trim().toLowerCase() || 'auto';
+    if (ALLOWED_MODES.indexOf(mode) === -1) return null;
+    const verify = String(baseParams.verify || '').trim() || (mode === 'snoozed' ? '0/2' : '2/2');
+    params = {
+      rule_id: ruleId,
+      title: String(baseParams.title || '').trim(),
+      mode,
+      verify
+    };
+    if (baseParams.note != null && String(baseParams.note).trim() !== '') {
+      params.note = String(baseParams.note).trim();
+    }
+    defaultLabel = 'Kural Ekle / Güncelle';
+    defaultSummary = `${ruleId} · ${mode} · ${verify}`;
+  } else if (action === 'run_summary') {
+    const ruleId = String(baseParams.rule_id || defaultRuleId).trim() || defaultRuleId;
+    params = { rule_id: ruleId };
+    defaultLabel = '18:30 Özeti Al';
+    defaultSummary = `${ruleId} için 18:30 özetini çalıştır`;
+  } else if (action === 'reset_rule_test') {
+    const ruleId = String(baseParams.rule_id || defaultRuleId).trim() || defaultRuleId;
+    params = { rule_id: ruleId };
+    defaultLabel = 'Test Temizle & Aktifleştir';
+    defaultSummary = `${ruleId} test satırlarını temizle ve auto 2/2 yap`;
+  } else if (action === 'export_snapshot') {
+    const projectId = String(baseParams.project_id || defaultProjectId).trim() || defaultProjectId;
+    const rawFormat = String(baseParams.format || 'json').trim().toLowerCase();
+    const format = rawFormat === 'csv' ? 'csv' : 'json';
+    params = { project_id: projectId, format };
+    defaultLabel = 'Drive Snapshot';
+    defaultSummary = `${projectId} · ${format.toUpperCase()} snapshot`;
+  } else if (action === 'undo') {
+    const ruleId = String(baseParams.rule_id || defaultRuleId).trim() || defaultRuleId;
+    params = { rule_id: ruleId };
+    if (baseParams.note != null && String(baseParams.note).trim() !== '') {
+      params.note = String(baseParams.note).trim();
+    }
+    defaultLabel = 'Kuralı Geri Al';
+    defaultSummary = `${ruleId} geri al (snoozed · 0/2)`;
+  }
+
+  if (!params) return null;
+  const label = String(rawProposal.label || defaultLabel).trim() || defaultLabel;
+  const summary = String(rawProposal.summary || defaultSummary).trim() || defaultSummary;
+  return { action, label, summary, params };
+}
+
+function dispatchProposedAction_(normalizedAction, sourceTs, dryRun) {
+  const isDryRun = Boolean(dryRun);
+  const runTs = String(sourceTs || nowIsoTs_()).trim() || nowIsoTs_();
+
+  return withScriptLock_(() => {
+    try {
+      const action = normalizedAction.action;
+      const p = Object.assign({}, normalizedAction.params, { dry_run: isDryRun });
+      let textOutput = null;
+
+      if (action === 'append_payment') {
+        textOutput = handleAppendPayment_(p);
+      } else if (action === 'upsert_rule') {
+        textOutput = handleUpsertRule_(p, runTs);
+      } else if (action === 'run_summary') {
+        textOutput = handleRunSummary_(p.rule_id, runTs, isDryRun);
+      } else if (action === 'reset_rule_test') {
+        textOutput = handleResetRuleTest_(p.rule_id, isDryRun);
+      } else if (action === 'export_snapshot') {
+        textOutput = handleExportSnapshot_(p);
+      } else if (action === 'undo') {
+        textOutput = handleUndo_(p, runTs);
+      } else {
+        return { ok: false, error: 'unsupported_proposed_action', action };
+      }
+
+      return parseHandlerResponse_(textOutput);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.message ? err.message : String(err)
+      };
+    }
+  });
+}
+
+function stripJsonCodeFence_(text) {
+  const trimmed = String(text || '').trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) return fenced[1].trim();
+  return trimmed;
+}
+
+function callGeminiForAskCs_(query, briefing) {
+  const { apiKey, model } = getGeminiConfig_();
+  if (!apiKey) {
+    throw new Error('gemini_api_key_missing');
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const systemText = [
+    'Sen CS. (JARVIS katmanı) için Türkçe çalışan kişisel operasyon asistanısın.',
+    'Sadece sana verilen JSON briefing verilerine dayanarak kısa, net, eyleme dönük Türkçe yorum üret.',
+    'Özet Panel formüllerine ASLA dokunma ve böyle bir işlem önerme. Ödemeler yalnızca Aylık Ödemeler sayfasına append_payment ile eklenir.',
+    `Kullanıcı tarih belirtmezse her zaman Europe/Istanbul bugününü kullan: ${briefing.today_iso}.`,
+    `proposed_action.action sadece şu listeden biri olabilir: ${ALLOWED_PROPOSED_ACTIONS.join(', ')}.`,
+    'Kullanıcı yalnızca bilgi, özet veya yorum istiyorsa proposed_action değerini null döndür.',
+    'Bir projeye yazma işlemi önerirken o projenin briefing.projects içindeki allowed_actions listesinde ilgili iznin olduğundan ve status değerinin active olduğundan emin ol.',
+    'Her zaman yalnızca geçerli JSON döndür. Şema:',
+    '{"commentary":"string","briefing_highlights":["string"],"proposed_action":null|{"action":"string","label":"string","summary":"string","params":{}}}'
+  ].join('\n');
+
+  const userPayload = {
+    query,
+    today_iso: briefing.today_iso,
+    timezone: briefing.timezone,
+    briefing: {
+      today_iso: briefing.today_iso,
+      today_display: briefing.today_display,
+      active_rule_id: briefing.active_rule_id,
+      active_project_id: briefing.active_project_id,
+      headline: briefing.headline,
+      active_summary: briefing.active_summary,
+      rules: briefing.rules,
+      latest_summaries: briefing.latest_summaries,
+      projects: briefing.projects,
+      project_summaries: briefing.project_summaries
+    }
+  };
+
+  const requestBody = {
+    system_instruction: {
+      parts: [{ text: systemText }]
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: JSON.stringify(userPayload) }]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  const response = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-goog-api-key': apiKey },
+    payload: JSON.stringify(requestBody),
+    muteHttpExceptions: true
+  });
+
+  const statusCode = response.getResponseCode();
+  const rawBody = response.getContentText();
+  if (statusCode < 200 || statusCode >= 300) {
+    let detail = rawBody.slice(0, 240);
+    try {
+      const errJson = JSON.parse(rawBody);
+      if (errJson && errJson.error && errJson.error.message) {
+        detail = String(errJson.error.message);
+      }
+    } catch (ignore) {
+      // keep raw snippet
+    }
+    throw new Error(`gemini_http_${statusCode}: ${detail}`);
+  }
+
+  const parsedEnvelope = JSON.parse(rawBody);
+  const candidate = parsedEnvelope && parsedEnvelope.candidates && parsedEnvelope.candidates[0];
+  const parts = candidate && candidate.content && candidate.content.parts;
+  let text = '';
+  if (Array.isArray(parts)) {
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i] && typeof parts[i].text === 'string') {
+        text += parts[i].text;
+      }
+    }
+  }
+  if (!text.trim()) {
+    throw new Error('gemini_empty_response');
+  }
+
+  let parsedOutput;
+  try {
+    parsedOutput = JSON.parse(stripJsonCodeFence_(text));
+  } catch (parseErr) {
+    throw new Error('gemini_invalid_json_output');
+  }
+
+  const commentary = String((parsedOutput && parsedOutput.commentary) || '').trim()
+    || 'Güncel durum incelendi.';
+  const rawHighlights = parsedOutput && Array.isArray(parsedOutput.briefing_highlights)
+    ? parsedOutput.briefing_highlights
+    : [];
+  const briefingHighlights = rawHighlights
+    .map((item) => String(item == null ? '' : item).trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  const proposedAction = parsedOutput && parsedOutput.proposed_action && typeof parsedOutput.proposed_action === 'object'
+    ? parsedOutput.proposed_action
+    : null;
+
+  return {
+    commentary,
+    briefing_highlights: briefingHighlights,
+    proposed_action: proposedAction,
+    model
+  };
+}
+
+function handleAskCs_(payload, sourceTs) {
+  const query = String((payload && (payload.query || payload.prompt || payload.text)) || '').trim();
+  if (!query) {
+    return jsonResponse_({ ok: false, error: 'query_required' });
+  }
+
+  const activeRuleId = String((payload && payload.rule_id) || 'R-001').trim() || 'R-001';
+  const activeProjectId = String((payload && payload.project_id) || DEFAULT_BUDGET_PROJECT.project_id).trim()
+    || DEFAULT_BUDGET_PROJECT.project_id;
+
+  const briefing = buildCsBriefing_(activeRuleId, activeProjectId);
+  const { apiKey } = getGeminiConfig_();
+  if (!apiKey) {
+    return jsonResponse_({
+      ok: false,
+      error: 'gemini_api_key_missing',
+      briefing
+    });
+  }
+
+  const geminiResult = callGeminiForAskCs_(query, briefing);
+  let commentary = geminiResult.commentary;
+  let finalProposal = null;
+  let blockedProposal = null;
+
+  if (geminiResult.proposed_action) {
+    const normalized = sanitizeProposedAction_(geminiResult.proposed_action, {
+      activeRuleId,
+      activeProjectId
+    });
+    if (!normalized) {
+      const rawAct = String(geminiResult.proposed_action.action || 'unknown').trim() || 'unknown';
+      blockedProposal = { action: rawAct, error: 'invalid_proposed_action' };
+      commentary += ' (Önerilen işlem doğrulanamadığı için engellendi.)';
+    } else {
+      const preview = dispatchProposedAction_(normalized, sourceTs, true);
+      if (preview && preview.ok === true) {
+        finalProposal = {
+          proposal_id: 'prop_' + Date.now(),
+          action: normalized.action,
+          label: normalized.label,
+          summary: normalized.summary,
+          params: normalized.params,
+          preview,
+          requires_confirmation: true
+        };
+      } else {
+        const errText = (preview && preview.error) || 'preview_failed';
+        blockedProposal = { action: normalized.action, error: errText };
+        commentary += ` (Önerilen işlem önizlemeden geçemedi: ${errText})`;
+      }
+    }
+  }
+
+  return jsonResponse_({
+    ok: true,
+    action: 'ask_cs',
+    query,
+    model: geminiResult.model,
+    briefing,
+    commentary,
+    briefing_highlights: geminiResult.briefing_highlights,
+    proposed_action: finalProposal,
+    blocked_proposal: blockedProposal
+  });
+}
+
+function handleConfirmProposedAction_(payload, sourceTs) {
+  const activeRuleId = String((payload && payload.rule_id) || 'R-001').trim() || 'R-001';
+  const activeProjectId = String((payload && payload.project_id) || DEFAULT_BUDGET_PROJECT.project_id).trim()
+    || DEFAULT_BUDGET_PROJECT.project_id;
+  const rawProposal = payload && (payload.proposed_action || payload.proposal);
+  const normalized = sanitizeProposedAction_(rawProposal, {
+    activeRuleId,
+    activeProjectId
+  });
+  if (!normalized) {
+    return jsonResponse_({ ok: false, error: 'invalid_proposed_action' });
+  }
+
+  const dryRun = Boolean(
+    payload && (payload.dry_run === true || String(payload.dry_run || '').toLowerCase() === 'true')
+  );
+
+  const result = withScriptLock_(() => dispatchProposedAction_(normalized, sourceTs, dryRun));
+  if (!result || result.ok !== true) {
+    return jsonResponse_({
+      ok: false,
+      action: 'confirm_proposed_action',
+      executed_action: normalized.action,
+      error: (result && result.error) || 'execution_failed',
+      result
+    });
+  }
+
+  return jsonResponse_({
+    ok: true,
+    action: 'confirm_proposed_action',
+    dry_run: dryRun,
+    executed_action: normalized.action,
+    label: normalized.label,
+    result,
+    briefing: dryRun ? null : buildCsBriefing_(activeRuleId, activeProjectId)
+  });
+}
+
 function doPost(e) {
   try {
     const rawBody = e && e.postData && typeof e.postData.contents === 'string'
@@ -1483,6 +2091,12 @@ function doPost(e) {
     const action = String(payload.action || '').trim().toLowerCase();
     const sourceTs = String(payload.source_ts || nowIsoTs_()).trim() || nowIsoTs_();
 
+    if (action === 'ask_cs') {
+      return handleAskCs_(payload, sourceTs);
+    }
+    if (action === 'confirm_proposed_action') {
+      return handleConfirmProposedAction_(payload, sourceTs);
+    }
     if (action === 'upsert_rule') {
       return handleUpsertRule_(payload, sourceTs);
     }
@@ -1505,48 +2119,7 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'unsupported_action', action });
     }
 
-    const ruleId = String(payload.rule_id || 'R-001').trim() || 'R-001';
-    const effectiveNote = String(payload.note || ('undo:' + sourceTs)).trim();
-    const dayDate = todayIsoDate_();
-
-    return withScriptLock_(() => {
-      const { rulesSheet, summarySheet } = ensureSheets_();
-      const rule = findRuleRow_(rulesSheet, ruleId);
-      if (!rule) {
-        return jsonResponse_({ ok: false, error: 'rule_not_found', rule_id: ruleId });
-      }
-
-      const nextUndoCount = rule.undo_count + 1;
-      writeRuleRow_(rulesSheet, rule.rowIndex, [
-        rule.rule_id,
-        rule.title,
-        'snoozed',
-        '0/2',
-        nextUndoCount,
-        rule.last_run_at,
-        sourceTs,
-        effectiveNote
-      ]);
-
-      const summaryLine = `${dayDate} · ${rule.rule_id} geri alındı (Soğumada · 0/2).`;
-      const rowIndex = appendSummaryRow_(summarySheet, dayDate, rule.rule_id, summaryLine, effectiveNote);
-      SpreadsheetApp.flush();
-
-      return jsonResponse_({
-        ok: true,
-        action: 'undo',
-        rule_id: rule.rule_id,
-        row_index: rowIndex,
-        summary: {
-          rule_id: rule.rule_id,
-          day_date: dayDate,
-          summary_line: summaryLine,
-          note: effectiveNote,
-          mode: 'snoozed',
-          verify: '0/2'
-        }
-      });
-    });
+    return handleUndo_(payload, sourceTs);
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -1876,6 +2449,119 @@ function testProjectBridgeDryRun() {
       run_summary_dry_run: runSummaryDryRun,
       append_payment_dry_run: paymentDryRun,
       export_snapshot_dry_run: snapshotDryRun
+    };
+    Logger.log(JSON.stringify(result));
+    return result;
+  });
+}
+
+function testJarvisLayerDryRun() {
+  return withScriptLock_(() => {
+    ensureSheets_();
+    const expectedToday = todayIsoDate_();
+
+    const briefingRes = JSON.parse(doGet({
+      parameter: {
+        action: 'briefing',
+        rule_id: 'R-001',
+        project_id: DEFAULT_BUDGET_PROJECT.project_id
+      }
+    }).getContent());
+    if (!briefingRes.ok || !briefingRes.briefing || briefingRes.briefing.today_iso !== expectedToday) {
+      throw new Error('briefing_get_failed: ' + JSON.stringify(briefingRes));
+    }
+
+    const paymentConfirmDry = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'confirm_proposed_action',
+          dry_run: true,
+          proposed_action: {
+            action: 'append_payment',
+            params: {
+              project_id: DEFAULT_BUDGET_PROJECT.project_id,
+              odeme_kalemi: 'JARVIS Dry-Run Kontrol',
+              tutar: '250,00'
+            }
+          }
+        })
+      }
+    }).getContent());
+    if (
+      !paymentConfirmDry.ok ||
+      !paymentConfirmDry.dry_run ||
+      !paymentConfirmDry.result ||
+      !paymentConfirmDry.result.payment ||
+      paymentConfirmDry.result.payment.son_odeme_tarihi !== expectedToday
+    ) {
+      throw new Error('jarvis_payment_dry_run_failed: ' + JSON.stringify(paymentConfirmDry));
+    }
+
+    const runSummaryConfirmDry = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'confirm_proposed_action',
+          dry_run: true,
+          proposed_action: {
+            action: 'run_summary',
+            params: { rule_id: 'R-001' }
+          }
+        })
+      }
+    }).getContent());
+    if (!runSummaryConfirmDry.ok || !runSummaryConfirmDry.dry_run || !runSummaryConfirmDry.result.ok) {
+      throw new Error('jarvis_run_summary_dry_run_failed: ' + JSON.stringify(runSummaryConfirmDry));
+    }
+
+    const blockedProjectRes = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'confirm_proposed_action',
+          dry_run: true,
+          proposed_action: {
+            action: 'append_payment',
+            params: {
+              project_id: 'unregistered-jarvis-check',
+              odeme_kalemi: 'Engellenmeli',
+              tutar: 100
+            }
+          }
+        })
+      }
+    }).getContent());
+    if (blockedProjectRes.ok !== false || String(blockedProjectRes.error || '').indexOf('project_not_registered') !== 0) {
+      throw new Error('jarvis_allowlist_block_failed: ' + JSON.stringify(blockedProjectRes));
+    }
+
+    const blockedActionRes = JSON.parse(doPost({
+      postData: {
+        type: 'text/plain',
+        contents: JSON.stringify({
+          action: 'confirm_proposed_action',
+          dry_run: true,
+          proposed_action: {
+            action: 'delete_all_sheets',
+            params: {}
+          }
+        })
+      }
+    }).getContent());
+    if (blockedActionRes.ok !== false || blockedActionRes.error !== 'invalid_proposed_action') {
+      throw new Error('jarvis_action_block_failed: ' + JSON.stringify(blockedActionRes));
+    }
+
+    const result = {
+      ok: true,
+      today_iso: expectedToday,
+      gemini_key_configured: Boolean(getGeminiConfig_().apiKey),
+      briefing_headline: briefingRes.briefing.headline,
+      payment_confirm_dry_run: paymentConfirmDry.result,
+      run_summary_confirm_dry_run: runSummaryConfirmDry.result,
+      blocked_project_error: blockedProjectRes.error,
+      blocked_action_error: blockedActionRes.error
     };
     Logger.log(JSON.stringify(result));
     return result;
